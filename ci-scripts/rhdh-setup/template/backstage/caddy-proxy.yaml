@@ -1,0 +1,146 @@
+### caddy fronting proxy
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: caddy-fronting-proxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: caddy-fronting-proxy
+  template:
+    metadata:
+      labels:
+        app: caddy-fronting-proxy
+    spec:
+      volumes:
+        - name: caddy-config
+          configMap:
+            name: caddy-reverse-proxy
+            defaultMode: 420
+        - name: certs
+          secret:
+            secretName: caddy-tls-certs
+      serviceAccountName: default
+      containers:
+        - name: caddy-reverse-proxy
+          resources:
+            requests:
+              memory: "2Gi"
+              cpu: "500m"
+            limits:
+              memory: "3Gi"
+              cpu: "1"
+          terminationMessagePath: /dev/termination-log
+          command:
+            - caddy
+            - run
+            - '--config'
+            - /etc/caddy/Caddyfile
+          ports:
+            - containerPort: 8080
+              protocol: TCP
+              name: proxy
+          env:
+            - name: CADDY_ROUTE_HOSTNAME
+              value: "${CADDY_ROUTE_HOSTNAME}"
+            - name: DEVELOPER_HUB_SERVICE_HOST
+              value: "${CADDY_BACKEND_HOST}"
+          volumeMounts:
+            - name: caddy-config
+              mountPath: /etc/caddy/Caddyfile
+              subPath: Caddyfile
+              readOnly: true
+            - name: certs
+              mountPath: /opt/app-root/certs
+              readOnly: true
+          terminationMessagePolicy: File
+          image: quay.io/backstage-performance/caddy_proxy:2.11.9-alpine@sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427ae5ceb3e4efe6424
+          imagePullPolicy: IfNotPresent
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: caddy-reverse-proxy
+data:
+  Caddyfile: |
+    {
+      auto_https disable_redirects
+      servers {
+        protocols h1 h2
+      }
+    }
+
+    https://${CADDY_ROUTE_HOSTNAME}:8080 {
+      tls /opt/app-root/certs/tls.crt /opt/app-root/certs/tls.key
+
+      @scalprum_chunks {
+        path /api/scalprum/*/static/*.js
+      }
+
+      header @scalprum_chunks {
+        # Cache for 1 year (immutable since the hash changes on new builds)
+        >Cache-Control "public, max-age=31536000, immutable"
+      }
+
+      reverse_proxy {
+        to {$DEVELOPER_HUB_SERVICE_HOST}
+        transport http {
+          versions 1.1
+        }
+      }
+    }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: caddy-fronting-proxy
+  labels:
+    app: caddy-fronting-proxy
+spec:
+  type: ClusterIP
+  ports:
+    - name: caddy-fronting-proxy
+      port: 443
+      targetPort: 8080
+  selector:
+    app: caddy-fronting-proxy
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: caddy-fronting-proxy
+spec:
+  host: "${CADDY_ROUTE_HOSTNAME}"
+  to:
+    kind: Service
+    name: caddy-fronting-proxy
+  port:
+    targetPort: caddy-fronting-proxy
+  tls:
+    termination: passthrough
+---
+# Allows Caddy -> Helm developer-hub / oauth2-proxy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: caddy-fronting-proxy-allow-to-rhdh
+  labels:
+    app: caddy-fronting-proxy
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: ${CADDY_NP_COMPONENT}
+      app.kubernetes.io/instance: ${CADDY_NP_INSTANCE}
+      app.kubernetes.io/name: ${CADDY_NP_NAME}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: caddy-fronting-proxy
+      ports:
+        - port: ${CADDY_NP_PORT}
+          protocol: TCP

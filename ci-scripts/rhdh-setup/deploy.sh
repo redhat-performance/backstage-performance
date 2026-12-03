@@ -24,6 +24,9 @@ export RHDH_OPERATOR_NAMESPACE=${RHDH_OPERATOR_NAMESPACE:-rhdh-operator}
 cli="oc"
 clin="$cli -n $RHDH_NAMESPACE"
 
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/http2-proxy.sh"
+
 export RHDH_DEPLOYMENT_REPLICAS=${RHDH_DEPLOYMENT_REPLICAS:-1}
 export RHDH_DB_REPLICAS=${RHDH_DB_REPLICAS:-1}
 export RHDH_DB_STORAGE=${RHDH_DB_STORAGE:-1Gi}
@@ -106,6 +109,9 @@ export LOG_STATEMENT_SAMPLE_RATE="${LOG_STATEMENT_SAMPLE_RATE:-0.7}"
 export LOCUST_NAMESPACE=${LOCUST_NAMESPACE:-locust-operator}
 
 export INSTALL_METHOD=helm
+export ENABLE_HTTP2_PROXY=${ENABLE_HTTP2_PROXY:-false}
+export CADDY_TLS_CERT=${CADDY_TLS_CERT:-}
+export CADDY_TLS_KEY=${CADDY_TLS_KEY:-}
 
 TMP_DIR=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${TMP_DIR:-.tmp}")
 mkdir -p "${TMP_DIR}"
@@ -367,7 +373,9 @@ keycloak_install() {
         --port=8080 \
         --dry-run=client -o yaml | $clin apply -f -
 
-    if [ "$INSTALL_METHOD" == "helm" ]; then
+    if [ "${ENABLE_HTTP2_PROXY}" == "true" ]; then
+        http2_set_oauth2_redirect_uri
+    elif [ "$INSTALL_METHOD" == "helm" ]; then
         export OAUTH2_REDIRECT_URI="https://${RHDH_HELM_RELEASE_NAME}-developer-hub-${RHDH_NAMESPACE}.${OPENSHIFT_APP_DOMAIN}/oauth2/callback"
     elif [ "$INSTALL_METHOD" == "olm" ]; then
         if [ "$AUTH_PROVIDER" == "keycloak" ]; then
@@ -758,6 +766,11 @@ install_rhdh_with_helm() {
             ${COOKIE_SECRET} \
             ' <"$TMP_DIR/chart-values.temp.yaml" >"$TMP_DIR/chart-values.yaml"
 
+    # HTTP/2: bake Caddy public URL into chart values (leaves default templates unchanged).
+    if [ "${ENABLE_HTTP2_PROXY}" == "true" ]; then
+        http2_bake_helm_chart_values "$TMP_DIR/chart-values.yaml"
+    fi
+
     # Orchestrator
     if ${ENABLE_ORCHESTRATOR}; then
         log_info "Enabling orchestrator plugins"
@@ -880,7 +893,8 @@ install_rhdh_with_olm() {
     wait_for_crd backstages.rhdh.redhat.com
 
     if [ "$AUTH_PROVIDER" == "keycloak" ]; then
-        envsubst <template/backstage/olm/rhdh-oauth2.deployment.yaml | $clin apply -f -
+        envsubst <template/backstage/olm/rhdh-oauth2.deployment.yaml >"$TMP_DIR/rhdh-oauth2.deployment.yaml"
+        $clin apply -f "$TMP_DIR/rhdh-oauth2.deployment.yaml"
     fi
 
     backstage_yaml="$TMP_DIR/backstage.yaml"
@@ -945,6 +959,11 @@ install_rhdh_with_olm() {
 
 backstage_install() {
     log_info "Installing RHDH with install method: $INSTALL_METHOD"
+    if [ "${ENABLE_HTTP2_PROXY}" == "true" ] && [ "${INSTALL_METHOD}" != "helm" ]; then
+        log_error "ENABLE_HTTP2_PROXY is only supported with Helm (INSTALL_METHOD=helm)."
+        log_error "Current INSTALL_METHOD=${INSTALL_METHOD}. Disable ENABLE_HTTP2_PROXY or use deploy-rhdh-helm."
+        exit 1
+    fi
     cp "template/backstage/app-config.yaml" "$TMP_DIR/app-config.yaml"
     if [ "${AUTH_PROVIDER}" == "keycloak" ]; then
         yq -i '. |= . + load("template/backstage/app-config-oauth2-proxy-patch.yaml")' "$TMP_DIR/app-config.yaml"
@@ -971,6 +990,9 @@ backstage_install() {
     if [ -n "${LDAP_SCHEDULE_TIMEOUT_MINUTES}" ]; then
         yq -i '.catalog.providers.ldapOrg.default.schedule.timeout.hours = 0' "$TMP_DIR/app-config.yaml"
         yq -i '.catalog.providers.ldapOrg.default.schedule.timeout.minutes = '"${LDAP_SCHEDULE_TIMEOUT_MINUTES}"'' "$TMP_DIR/app-config.yaml"
+    fi
+    if [ "${ENABLE_HTTP2_PROXY}" == "true" ]; then
+        http2_bake_app_config "$TMP_DIR/app-config.yaml"
     fi
     until $clin create configmap app-config-rhdh --from-file "app-config.rhdh.yaml=$TMP_DIR/app-config.yaml"; do $clin delete configmap app-config-rhdh --ignore-not-found=true; done
     if [ "$INSTALL_METHOD" == "olm" ]; then
@@ -1012,6 +1034,11 @@ backstage_install() {
         log_info "Deploying Redis for OAuth2 Proxy session storage"
         $clin apply -f template/backstage/oauth2-proxy-redis.yaml
         wait_to_start deployment oauth2-proxy-redis 300 300
+    fi
+
+    # Install Caddy before Helm wait so auth/backstage.url use the HTTP/2 host (Helm only).
+    if [ "${ENABLE_HTTP2_PROXY}" == "true" ]; then
+        install_caddy_proxy
     fi
 
     if [ "$INSTALL_METHOD" == "helm" ]; then
@@ -1240,6 +1267,7 @@ install() {
         log_error "Orchestrator is only supported with Helm install method"
         return 1
     fi
+    rm -f "${TMP_DIR}/backstage.url" "${TMP_DIR}/rhdh_token.json" "${TMP_DIR}/cookie.jar"
     setup_rhdh_namespace
     setup_operator_group
     setup_monitoring
@@ -1267,7 +1295,7 @@ install() {
 # Section 10: CLI Parsing
 ###############################################################################
 
-while getopts "oi:mrdwcWCeEklp" flag; do
+while getopts "oi:mrdwcWCeEklpH" flag; do
     case "${flag}" in
     o)
         export INSTALL_METHOD=olm
@@ -1326,6 +1354,9 @@ while getopts "oi:mrdwcWCeEklp" flag; do
     l)
         setup_rhdh_namespace
         ldap_install
+        ;;
+    H)
+        setup_http2_proxy
         ;;
     \?)
         log_warn "Invalid option: ${flag} - defaulting to -i (install)"
