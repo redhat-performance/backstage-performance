@@ -41,6 +41,9 @@ Examples:
   # Generate charts with custom version labels for plot legends
   rhdh-perf-chart.py --previous v1.6.3_summary.csv --current v1.7-122_summary.csv --previous-version "v1.6.3 (Baseline)" --current-version "v1.7-122 (Latest)" --output-dir ./charts
 
+  # RHDH_IMAGE_TAG is always categorical, including numeric-looking tags such as 1.10
+  rhdh-perf-chart.py --current summary.csv --x-axis RHDH_IMAGE_TAG --x-label "RHDH Image Tag" --metric RPS_Avg
+
 YAML metadata format:
   metrics:
     RHDH_Memory_Avg:
@@ -64,11 +67,11 @@ parser.add_argument('--metric',
 parser.add_argument('--metrics', nargs='+',
                     help='Multiple metrics to generate charts for (e.g., --metrics RHDH_Memory_Avg RHDH_CPU_Avg)')
 parser.add_argument('--x-axis', default='RBAC_POLICY_SIZE',
-                    help='Name of the column in CSV to plot on x-axis (default: RBAC_POLICY_SIZE)')
+                    help='Name of the column in CSV to plot on x-axis (default: RBAC_POLICY_SIZE). Numeric columns use a linear or log axis; columns with any non-numeric value are plotted as categories in input order. RHDH_IMAGE_TAG is always categorical.')
 parser.add_argument('--scenario', default='RHDH Scalability',
                     help='Name of the scenario (default: RHDH Scalability)')
 parser.add_argument('--x-scale', choices=['linear', 'log'], default='linear',
-                    help='Scale for x-axis: linear or log (default: linear)')
+                    help='Scale for a numeric x-axis: linear or log (default: linear). Ignored for categorical axes, including RHDH_IMAGE_TAG and any column with a non-numeric value.')
 parser.add_argument('--y-scale', choices=['linear', 'log'], default='linear',
                     help='Scale for y-axis: linear or log (default: linear)')
 parser.add_argument('--output-dir', default='.',
@@ -195,48 +198,108 @@ def log_lower_bound(value):
         return math.copysign(1, value) * math.floor(log_val)
 
 
+def try_parse_float(value):
+    """Return value as a float, or None if it is empty or not numeric."""
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return None
+    try:
+        return float(value)
+    except (ValueError, TypeError):
+        return None
+
+
+def category_label(value):
+    """Normalize a categorical x value so series share the same axis labels."""
+    if isinstance(value, str):
+        return value.strip()
+    return str(value)
+
+
 def generate_chart(metric, csv_files, labels, x_axis, x_scale, metadata=None):
     """Generate a single interactive chart for the given metric and return HTML content as string"""
 
     all_x = []
     all_metric_values = []
+    parsed_series = []
+    # Image tags are identifiers. Numeric-looking tags such as "1.10" and "1.1"
+    # both parse as 1.1 and would collapse on a measurement axis.
+    x_is_categorical = x_axis == 'RHDH_IMAGE_TAG'
 
     for file in csv_files:
-        x_vals = []
+        x_raws = []
         metric_values = []
         with open(file, newline='') as csvfile:
             reader = csv.DictReader(csvfile)
             for row in reader:
-                try:
-                    raw_x = row.get(x_axis)
-                    raw_y = row.get(metric)
-                    if raw_x is None or raw_y is None:
-                        continue
-                    if isinstance(raw_x, str) and not raw_x.strip():
-                        continue
-                    if isinstance(raw_y, str) and not raw_y.strip():
-                        continue
-                    x_val = float(raw_x)
-                    value = float(raw_y)
-                    # Convert memory from bytes to MB if metric is memory
-                    if 'memory' in metric.lower():
-                        value = value / (1024 * 1024)
-                    # Multiply by 100 if unit is percentage
-                    if metadata and 'metrics' in metadata and metric in metadata['metrics']:
-                        metric_info = metadata['metrics'][metric]
-                        if 'units' in metric_info and metric_info['units'] == '%':
-                            value = value * 100
-                    x_vals.append(x_val)
-                    metric_values.append(value)
-                except (KeyError, ValueError, TypeError):
+                raw_x = row.get(x_axis)
+                raw_y = row.get(metric)
+                if raw_x is None or raw_y is None:
                     continue
+                if isinstance(raw_x, str) and not raw_x.strip():
+                    continue
+                if isinstance(raw_y, str) and not raw_y.strip():
+                    continue
+                try:
+                    value = float(raw_y)
+                except (ValueError, TypeError):
+                    continue
+                if try_parse_float(raw_x) is None:
+                    x_is_categorical = True
+                # Convert memory from bytes to MB if metric is memory
+                if 'memory' in metric.lower():
+                    value = value / (1024 * 1024)
+                # Multiply by 100 if unit is percentage
+                if metadata and 'metrics' in metadata and metric in metadata['metrics']:
+                    metric_info = metadata['metrics'][metric]
+                    if 'units' in metric_info and metric_info['units'] == '%':
+                        value = value * 100
+                x_raws.append(raw_x)
+                metric_values.append(value)
+        parsed_series.append((x_raws, metric_values))
 
-        # Sort values by x-axis
-        if x_vals:
-            sorted_pairs = sorted(zip(x_vals, metric_values))
-            x_vals, metric_values = zip(*sorted_pairs)
-            x_vals = list(x_vals)
-            metric_values = list(metric_values)
+    # Categories follow first-seen order across the input files so compared
+    # series share one axis. Numeric columns keep the previous sort-by-value behavior.
+    category_order = []
+    if x_is_categorical:
+        if x_scale == 'log' and not getattr(generate_chart, '_warned_categorical_log', False):
+            if x_axis == 'RHDH_IMAGE_TAG':
+                reason = 'image tags are plotted as categories'
+            else:
+                reason = 'contains non-numeric values'
+            print(
+                f"Warning: x-axis '{x_axis}' {reason}; "
+                "using a categorical axis instead of log scale"
+            )
+            generate_chart._warned_categorical_log = True
+        seen = set()
+        for x_raws, _metric_values in parsed_series:
+            for raw_x in x_raws:
+                label = category_label(raw_x)
+                if label not in seen:
+                    seen.add(label)
+                    category_order.append(label)
+        order_index = {label: index for index, label in enumerate(category_order)}
+
+    for x_raws, metric_values in parsed_series:
+        if x_is_categorical:
+            x_vals = [category_label(raw_x) for raw_x in x_raws]
+            if x_vals:
+                sorted_pairs = sorted(
+                    zip(x_vals, metric_values),
+                    key=lambda pair: order_index[pair[0]],
+                )
+                x_vals, metric_values = zip(*sorted_pairs)
+                x_vals = list(x_vals)
+                metric_values = list(metric_values)
+        else:
+            x_vals = [float(raw_x) for raw_x in x_raws]
+            if x_vals:
+                sorted_pairs = sorted(zip(x_vals, metric_values))
+                x_vals, metric_values = zip(*sorted_pairs)
+                x_vals = list(x_vals)
+                metric_values = list(metric_values)
 
         all_x.append(x_vals)
         all_metric_values.append(metric_values)
@@ -337,16 +400,25 @@ def generate_chart(metric, csv_files, labels, x_axis, x_scale, metadata=None):
         all_annotations.extend(fig._value_annotations)
         delattr(fig, '_value_annotations')
 
+    xaxis_layout = dict(
+        title=x_label,
+        type='log' if x_scale == 'log' else 'linear',
+        showgrid=True,
+        gridcolor='lightgray',
+        gridwidth=1
+    )
+    if x_is_categorical:
+        xaxis_layout['type'] = 'category'
+        xaxis_layout['categoryorder'] = 'array'
+        xaxis_layout['categoryarray'] = category_order
+        xaxis_layout['automargin'] = True
+        if any(len(str(label)) > 12 for label in category_order):
+            xaxis_layout['tickangle'] = -40
+
     # Build layout update dict
     layout_update = dict(
         title=title_dict,
-        xaxis=dict(
-            title=x_label,
-            type='log' if x_scale == 'log' else 'linear',
-            showgrid=True,
-            gridcolor='lightgray',
-            gridwidth=1
-        ),
+        xaxis=xaxis_layout,
         yaxis=dict(
             title=y_label,
             type='log' if y_scale == 'log' else 'linear',
@@ -367,7 +439,7 @@ def generate_chart(metric, csv_files, labels, x_axis, x_scale, metadata=None):
         autosize=True,
         width=None,  # Let CSS control the width
         height=400,  # Fixed height
-        margin=dict(l=60, r=100, t=top_margin, b=60)
+        margin=dict(l=60, r=100, t=top_margin, b=100 if x_is_categorical else 60)
     )
 
     # Add annotations only if there are any
@@ -380,20 +452,21 @@ def generate_chart(metric, csv_files, labels, x_axis, x_scale, metadata=None):
     series_with_data = [
         (x, y) for x, y in zip(all_x, all_metric_values) if x and y]
     if series_with_data:
-        x_min = min(min(x) for x, _ in series_with_data)
-        x_max = max(max(x) for x, _ in series_with_data)
         y_min = min(min(y) for _, y in series_with_data)
         y_max = max(max(y) for _, y in series_with_data)
 
-        if x_scale == 'log':
-            # For log scale, ensure we have reasonable bounds
-            # Use powers of 10 that encompass the data range
-            xaxis_min = log_lower_bound(x_min)
-            xaxis_max = log_upper_bound(x_max)
-        else:
-            # For linear scale, use linear range calculation
-            xaxis_min = 0
-            xaxis_max = x_max * 1.1
+        if not x_is_categorical:
+            x_min = min(min(x) for x, _ in series_with_data)
+            x_max = max(max(x) for x, _ in series_with_data)
+            if x_scale == 'log':
+                # For log scale, ensure we have reasonable bounds
+                # Use powers of 10 that encompass the data range
+                xaxis_min = log_lower_bound(x_min)
+                xaxis_max = log_upper_bound(x_max)
+            else:
+                # For linear scale, use linear range calculation
+                xaxis_min = 0
+                xaxis_max = x_max * 1.1
         if y_scale == 'log':
             # For log scale, ensure we have reasonable bounds
             # Use powers of 10 that encompass the data range
@@ -404,7 +477,8 @@ def generate_chart(metric, csv_files, labels, x_axis, x_scale, metadata=None):
             yaxis_min = 0
             yaxis_max = y_max * 1.1
 
-        fig.update_xaxes(range=[xaxis_min, xaxis_max])
+        if not x_is_categorical:
+            fig.update_xaxes(range=[xaxis_min, xaxis_max])
         fig.update_yaxes(range=[yaxis_min, yaxis_max])
 
     # Convert to HTML div with responsive configuration and custom download filename
@@ -432,6 +506,14 @@ def generate_chart(metric, csv_files, labels, x_axis, x_scale, metadata=None):
 
 def generate_html_summary(chart_data, labels, output_dir, metadata=None):
     """Generate HTML summary page with embedded interactive Plotly charts in 2-column table layout"""
+
+    # Image tag is already the x-axis, so a single version heading would be redundant.
+    if x_axis == 'RHDH_IMAGE_TAG':
+        version_line = ''
+    else:
+        version_heading = 'Comparing RHDH Versions' if len(labels) > 1 else 'RHDH Version'
+        version_value = labels[0] + (' vs ' + labels[1] if len(labels) > 1 else '')
+        version_line = f'<strong>{version_heading}:</strong> {version_value}<br>'
 
     # Generate Plotly.js script tag
     plotly_js = pyo.get_plotlyjs()
@@ -562,7 +644,7 @@ def generate_html_summary(chart_data, labels, output_dir, metadata=None):
         <h1>RHDH Performance {'Comparison' if len(labels) > 1 else 'Report'} Summary</h1>
         <div class="comparison-info">
             <strong>Scenario:</strong> {args.scenario}<br>
-            <strong>{'Comparing RHDH Versions' if len(labels) > 1 else 'RHDH Version'}:</strong> {labels[0] + (' vs ' + labels[1] if len(labels) > 1 else '')}<br>
+            {version_line}
             <!--strong>Generated:</strong> {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}-->
         </div>
         <div class="download-section">

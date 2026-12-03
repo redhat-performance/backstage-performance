@@ -97,7 +97,29 @@ rhdh_version=""
 benchmark_jsons="$(find "${ARTIFACT_DIR}" -name benchmark.json || true)"
 if [ -n "$benchmark_jsons" ]; then
     for b_v in $benchmark_jsons; do
-        rhdh_version=$(jq -r '.metadata.image."konflux.additional-tags" | if type == "string" then split(", ") | map(select(test("[0-9]\\.[0-9]-[0-9]+"))) | .[0] else empty end' "$b_v" || true)
+        rhdh_version=$(jq -r '
+            def trimmed:
+                if . == null then null
+                else tostring | gsub("^\\s+|\\s+$"; "") | if . == "" then null else . end
+                end;
+            def last_tag:
+                if type == "string" then
+                    [split(",")[] | gsub("^\\s+|\\s+$"; "") | select(length > 0)] | .[-1] // null
+                elif type == "array" and length > 0 then
+                    .[-1] | trimmed
+                else
+                    null
+                end;
+            .metadata.image as $image
+            | ($image."konflux.additional-tags" | last_tag)
+                // ($image."org.opencontainers.image.version" | trimmed)
+                // (
+                    ($image."org.opencontainers.image.revision" | trimmed)
+                    // ($image."org.opencontainers.revision" | trimmed)
+                    | if . == null then null else .[0:8] end
+                )
+                // empty
+        ' "$b_v" || true)
         if [ -n "$rhdh_version" ]; then
             echo "Identified RHDH version: $rhdh_version"
             break
