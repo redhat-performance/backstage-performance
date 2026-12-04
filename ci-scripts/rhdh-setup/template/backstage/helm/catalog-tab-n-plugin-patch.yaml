@@ -1,14 +1,3 @@
-# Catalog tab ${CATALOG_TAB_N} dynamic plugin
-- package: oci://quay.io/backstage-performance/rhdh-loadtest-plugins:bs_${DYNAMIC_PLUGIN_BS_VERSION}_catalog-tab-${CATALOG_TAB_N}!internal-backstage-plugin-catalog-tab-${CATALOG_TAB_N}
+# Catalog tab ${CATALOG_TAB_N} dynamic plugin (new frontend system — extensions come from the plugin itself)
+- package: oci://quay.io/rh-ee-skestwal/rhdh-loadtest-plugin:bs_${DYNAMIC_PLUGIN_BS_VERSION}_catalog-tab-${CATALOG_TAB_N}!internal-backstage-plugin-catalog-tab-${CATALOG_TAB_N}
   enabled: true
-  pluginConfig:
-    dynamicPlugins:
-      frontend:
-        internal.backstage-plugin-catalog-tab-${CATALOG_TAB_N}:
-          entityTabs:
-            - path: /catalog-tab-${CATALOG_TAB_N}
-              title: Catalog Tab ${CATALOG_TAB_N}
-              mountPoint: entity.page.catalog-tab-${CATALOG_TAB_N}
-          mountPoints:
-            - mountPoint: entity.page.catalog-tab-${CATALOG_TAB_N}/cards
-              importName: EntityCatalogCard
