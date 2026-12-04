@@ -31,6 +31,7 @@ BACKSTAGE_USER_COUNT,\
 GROUP_COUNT,\
 RBAC_POLICY,\
 RBAC_POLICY_SIZE,\
+RHDH_IMAGE_TAG,\
 RHDH_DEPLOYMENT_REPLICAS,\
 RHDH_RESOURCES_CPU_LIMITS,\
 RHDH_RESOURCES_MEMORY_LIMITS,\
@@ -147,6 +148,7 @@ find "${1:-.}" -name benchmark.json -print0 | while IFS= read -r -d '' filename;
         .metadata.env.GROUP_COUNT,
         .metadata.env.RBAC_POLICY,
         .metadata.env.RBAC_POLICY_SIZE,
+        .metadata.env.RHDH_IMAGE_TAG,
         .metadata.env.RHDH_DEPLOYMENT_REPLICAS,
         .metadata.env.RHDH_RESOURCES_CPU_LIMITS,
         .metadata.env.RHDH_RESOURCES_MEMORY_LIMITS,

@@ -388,3 +388,8 @@ metrics:
     subtitle: "E2E Duration"
     label: "Duration"
     units: "ms"
+  
+  RHDH_IMAGE_TAG:
+    title: "RHDH Image"
+    label: "Image"
+    units: ""
