@@ -43,6 +43,9 @@ read -ra cpu_requests_limits <<<"${SCALE_CPU_REQUESTS_LIMITS:-:}"
 
 read -ra memory_requests_limits <<<"${SCALE_MEMORY_REQUESTS_LIMITS:-:}"
 
+default_rhdh_image="${RHDH_IMAGE_REGISTRY:-}/${RHDH_IMAGE_REPO:-}:${RHDH_IMAGE_TAG:-}"
+read -ra rhdh_images <<<"${SCALE_RHDH_IMAGES:-$default_rhdh_image}"
+
 if [ -n "${SCALE_COMBINED:-}" ]; then
     read -ra combined_entries <<<"${SCALE_COMBINED}"
     USE_COMBINED_MODE=true
@@ -50,13 +53,13 @@ if [ -n "${SCALE_COMBINED:-}" ]; then
     echo "////// RHDH scalability test (COMBINED MODE) //////"
     echo "SCALE_COMBINED is set - overriding inner loops (catalog, users/groups, active_users)"
     echo "Number of combined entries: ${#combined_entries[*]}"
-    echo "Number of scalability matrix iterations: $((${#workers[*]} * ${#cpu_requests_limits[*]} * ${#memory_requests_limits[*]} * ${#rhdh_replicas[*]} * ${#db_storages[*]} * ${#rbac_policy_size[*]} * ${#combined_entries[*]} * ${#page_n_catalog_tab_n_counts[*]}))"
+    echo "Number of scalability matrix iterations: $((${#workers[*]} * ${#cpu_requests_limits[*]} * ${#memory_requests_limits[*]} * ${#rhdh_replicas[*]} * ${#db_storages[*]} * ${#rbac_policy_size[*]} * ${#combined_entries[*]} * ${#page_n_catalog_tab_n_counts[*]} * ${#rhdh_images[*]}))"
     echo
 else
     USE_COMBINED_MODE=false
     echo
     echo "////// RHDH scalability test (NESTED LOOPS MODE) //////"
-    echo "Number of scalability matrix iterations: $((${#workers[*]} * ${#active_users_spawn_rate[*]} * ${#bs_users_groups[*]} * ${#catalog_apis_components[*]} * ${#rhdh_replicas[*]} * ${#db_storages[*]} * ${#cpu_requests_limits[*]} * ${#memory_requests_limits[*]} * ${#rbac_policy_size[*]} * ${#page_n_catalog_tab_n_counts[*]}))"
+    echo "Number of scalability matrix iterations: $((${#workers[*]} * ${#active_users_spawn_rate[*]} * ${#bs_users_groups[*]} * ${#catalog_apis_components[*]} * ${#rhdh_replicas[*]} * ${#db_storages[*]} * ${#cpu_requests_limits[*]} * ${#memory_requests_limits[*]} * ${#rbac_policy_size[*]} * ${#page_n_catalog_tab_n_counts[*]} * ${#rhdh_images[*]}))"
     echo
 fi
 
@@ -141,7 +144,12 @@ env_setup() {
     export COMPONENT_COUNT=$c
     export PAGE_N_COUNT=$p
     export CATALOG_TAB_N_COUNT=$ct
-    index="${r}r-${dbr}dbr-db_${s}-${bu}bu-${bg}bg-${rbs}rbs-${w}w-${cr}cr-${cl}cl-${mr}mr-${ml}ml-${a}a-${c}c-${p}p-${ct}ct"
+    export RHDH_IMAGE_REGISTRY="$rrg"
+    export RHDH_IMAGE_REPO="$rrp"
+    export RHDH_IMAGE_TAG="$rtg"
+    image="${rrg}/${rrp}:${rtg}"
+    image="${image//[:\/]/_}"
+    index="${r}r-${dbr}dbr-db_${s}-${bu}bu-${bg}bg-${rbs}rbs-${w}w-${cr}cr-${cl}cl-${mr}mr-${ml}ml-${a}a-${c}c-${p}p-${ct}ct-${image}i"
     set +x
     oc login "$OPENSHIFT_API" -u "$OPENSHIFT_USERNAME" -p "$OPENSHIFT_PASSWORD" --insecure-skip-tls-verify=true
 }
@@ -192,43 +200,50 @@ mkdir -p "${SCALABILITY_ARTIFACTS}"
 
 counter=1
 for w in "${workers[@]}"; do
-    for cr_cl in "${cpu_requests_limits[@]}"; do
-        IFS=":" read -ra tokens <<<"${cr_cl}"
-        cr="${tokens[0]}"                                        # cpu requests
-        [[ "${#tokens[@]}" == 1 ]] && cl="" || cl="${tokens[1]}" # cpu limits
-        for mr_ml in "${memory_requests_limits[@]}"; do
-            IFS=":" read -ra tokens <<<"${mr_ml}"
-            mr="${tokens[0]}"                                        # memory requests
-            [[ "${#tokens[@]}" == 1 ]] && ml="" || ml="${tokens[1]}" # memory limits
-            for r_c in "${rhdh_replicas[@]}"; do
-                IFS=":" read -ra tokens <<<"${r_c}"
-                r="${tokens[0]}"                                           # scale replica
-                [[ "${#tokens[@]}" == 1 ]] && dbr="" || dbr="${tokens[1]}" # db replica
-                for s in "${db_storages[@]}"; do
-                    for rbs in "${rbac_policy_size[@]}"; do
-                        if [ "$USE_COMBINED_MODE" == "true" ]; then
-                            for combined_entry in "${combined_entries[@]}"; do
-                                IFS=":" read -ra tokens <<<"${combined_entry}"
-                                if [ "${#tokens[@]}" -lt 6 ]; then
-                                    echo "ERROR: Invalid entry '$combined_entry'. Expected format: active_users:spawn_rate:backstage_users:groups:apis:components"
-                                    exit 1
-                                fi
-                                au="${tokens[0]}" # active users
-                                sr="${tokens[1]}" # spawn rate
-                                bu="${tokens[2]}" # backstage users
-                                bg="${tokens[3]}" # groups
-                                a="${tokens[4]}"  # apis
-                                c="${tokens[5]}"  # components
-                                env_setup
-                                if [ "$ALWAYS_CLEANUP" == "false" ]; then
-                                    perform_cleanup
-                                fi
-                                run_test_iteration
-                                ((counter += 1))
-                            done
-                        else
-                            standard_iteration
-                        fi
+    for ri in "${rhdh_images[@]}"; do
+        # ri: <registry>/<repo>:<tag>, repo may contain '/'
+        rrg="${ri%%/*}"
+        rtg="${ri##*:}"
+        rrp="${ri#*/}"
+        rrp="${rrp%:*}"
+        for cr_cl in "${cpu_requests_limits[@]}"; do
+            IFS=":" read -ra tokens <<<"${cr_cl}"
+            cr="${tokens[0]}"                                        # cpu requests
+            [[ "${#tokens[@]}" == 1 ]] && cl="" || cl="${tokens[1]}" # cpu limits
+            for mr_ml in "${memory_requests_limits[@]}"; do
+                IFS=":" read -ra tokens <<<"${mr_ml}"
+                mr="${tokens[0]}"                                        # memory requests
+                [[ "${#tokens[@]}" == 1 ]] && ml="" || ml="${tokens[1]}" # memory limits
+                for r_c in "${rhdh_replicas[@]}"; do
+                    IFS=":" read -ra tokens <<<"${r_c}"
+                    r="${tokens[0]}"                                           # scale replica
+                    [[ "${#tokens[@]}" == 1 ]] && dbr="" || dbr="${tokens[1]}" # db replica
+                    for s in "${db_storages[@]}"; do
+                        for rbs in "${rbac_policy_size[@]}"; do
+                            if [ "$USE_COMBINED_MODE" == "true" ]; then
+                                for combined_entry in "${combined_entries[@]}"; do
+                                    IFS=":" read -ra tokens <<<"${combined_entry}"
+                                    if [ "${#tokens[@]}" -lt 6 ]; then
+                                        echo "ERROR: Invalid entry '$combined_entry'. Expected format: active_users:spawn_rate:backstage_users:groups:apis:components"
+                                        exit 1
+                                    fi
+                                    au="${tokens[0]}" # active users
+                                    sr="${tokens[1]}" # spawn rate
+                                    bu="${tokens[2]}" # backstage users
+                                    bg="${tokens[3]}" # groups
+                                    a="${tokens[4]}"  # apis
+                                    c="${tokens[5]}"  # components
+                                    env_setup
+                                    if [ "$ALWAYS_CLEANUP" == "false" ]; then
+                                        perform_cleanup
+                                    fi
+                                    run_test_iteration
+                                    ((counter += 1))
+                                done
+                            else
+                                standard_iteration
+                            fi
+                        done
                     done
                 done
             done

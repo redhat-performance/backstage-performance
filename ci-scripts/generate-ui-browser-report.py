@@ -169,15 +169,37 @@ class Run:
         return per_loads, sizes, total
 
     def rhdh_version(self):
-        """Last tag in metadata.image["konflux.additional-tags"], e.g. '2.1-131'."""
+        """RHDH version from metadata.image labels.
+
+        Prefer the last konflux.additional-tags entry, e.g. '2.1-131'.
+        If that label is absent, use org.opencontainers.image.version.
+        Otherwise use the first 8 characters of the image revision.
+        """
         image = (self.data.get("metadata") or {}).get("image") or {}
         tags = image.get("konflux.additional-tags")
         if isinstance(tags, str):
             parts = [part.strip() for part in tags.split(",") if part.strip()]
-            return parts[-1] if parts else None
-        if isinstance(tags, list) and tags:
+            if parts:
+                return parts[-1]
+        elif isinstance(tags, list) and tags:
             last = str(tags[-1]).strip()
-            return last or None
+            if last:
+                return last
+
+        version = image.get("org.opencontainers.image.version")
+        if version is not None:
+            version = str(version).strip()
+            if version:
+                return version
+
+        def stripped(value):
+            if value is None:
+                return ""
+            return str(value).strip()
+
+        revision = stripped(image.get("org.opencontainers.image.revision")) or stripped(image.get("org.opencontainers.revision"))
+        if revision:
+            return revision[:8]
         return None
 
     def started(self):
