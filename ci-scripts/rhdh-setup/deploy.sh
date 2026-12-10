@@ -41,6 +41,16 @@ export RHDH_DB_RESOURCES_CPU_REQUESTS=${RHDH_DB_RESOURCES_CPU_REQUESTS:-}
 export RHDH_DB_RESOURCES_CPU_LIMITS=${RHDH_DB_RESOURCES_CPU_LIMITS:-}
 export RHDH_DB_RESOURCES_MEMORY_REQUESTS=${RHDH_DB_RESOURCES_MEMORY_REQUESTS:-}
 export RHDH_DB_RESOURCES_MEMORY_LIMITS=${RHDH_DB_RESOURCES_MEMORY_LIMITS:-}
+export RHDH_DB_RESOURCES_EPHEMERAL_STORAGE_REQUESTS=${RHDH_DB_RESOURCES_EPHEMERAL_STORAGE_REQUESTS:-}
+export RHDH_DB_RESOURCES_EPHEMERAL_STORAGE_LIMITS=${RHDH_DB_RESOURCES_EPHEMERAL_STORAGE_LIMITS:-}
+export RHDH_DB_VENDOR=${RHDH_DB_VENDOR:-crunchy-postgres}
+case "$RHDH_DB_VENDOR" in
+crunchy-postgres | cloudnative-pg) ;;
+*)
+    log_error "Invalid RHDH_DB_VENDOR: ${RHDH_DB_VENDOR}. Allowed values are crunchy-postgres or cloudnative-pg"
+    exit 1
+    ;;
+esac
 export RHDH_KEYCLOAK_REPLICAS=${RHDH_KEYCLOAK_REPLICAS:-1}
 
 export RHDH_IMAGE_REGISTRY=${RHDH_IMAGE_REGISTRY:-}
@@ -102,6 +112,11 @@ export RHDH_METRIC="${RHDH_METRIC:-true}"
 export PSQL_EXPORT="${PSQL_EXPORT:-false}"
 export ENABLE_PGBOUNCER="${ENABLE_PGBOUNCER:-false}"
 export PGBOUNCER_REPLICAS="${PGBOUNCER_REPLICAS:-0}"
+if [ "$RHDH_DB_VENDOR" == "cloudnative-pg" ] && [[ "${ENABLE_PGBOUNCER}" == "true" && "${PGBOUNCER_REPLICAS}" -gt 0 ]]; then
+    log_warn "PgBouncer is only supported for RHDH_DB_VENDOR=crunchy-postgres. Overriding ENABLE_PGBOUNCER and PGBOUNCER_REPLICAS to false and 0."
+    export ENABLE_PGBOUNCER=false
+    export PGBOUNCER_REPLICAS=0
+fi
 export LOG_MIN_DURATION_STATEMENT="${LOG_MIN_DURATION_STATEMENT:-65}"
 export LOG_MIN_DURATION_SAMPLE="${LOG_MIN_DURATION_SAMPLE:-50}"
 export LOG_STATEMENT_SAMPLE_RATE="${LOG_STATEMENT_SAMPLE_RATE:-0.7}"
@@ -422,20 +437,44 @@ get_catalog_entity_count() {
 # Section 5: Database
 ###############################################################################
 
+wait_for_cnpg_primary() {
+    local timeout_timestamp
+    timeout_timestamp=$(python3 -c "from datetime import datetime, timedelta; t_add=int('300'); print(int((datetime.now() + timedelta(seconds=t_add)).timestamp()))")
+    log_info "Waiting for CloudNativePG primary pod to exist for up to 300 seconds..."
+    while [ -z "$($clin get pod -l cnpg.io/instanceRole=primary -o name)" ]; do
+        if [ "$(date "+%s")" -gt "$timeout_timestamp" ]; then
+            log_error "Timeout waiting for CloudNativePG primary pod to exist"
+            exit 1
+        fi
+        log_info "Waiting 10s for CloudNativePG primary pod to exist..."
+        sleep 10s
+    done
+    $clin wait --for=condition=Ready pod -l cnpg.io/instanceRole=primary --timeout=300s
+}
+
 wait_for_rhdh_db_to_start() {
-    wait_to_exist "$RHDH_NAMESPACE" "statefulset" "rhdh-postgresql-cluster-primary" 300
-    $clin wait --for=condition=Ready pod -l postgres-operator.crunchydata.com/instance-set=primary --timeout=300s
+    if [ "$RHDH_DB_VENDOR" == "cloudnative-pg" ]; then
+        wait_for_cnpg_primary
+    else
+        wait_to_exist "$RHDH_NAMESPACE" "statefulset" "rhdh-postgresql-cluster-primary" 300
+        $clin wait --for=condition=Ready pod -l postgres-operator.crunchydata.com/instance-set=primary --timeout=300s
+    fi
     if [[ "${ENABLE_PGBOUNCER}" == "true" && "${PGBOUNCER_REPLICAS}" -gt 0 ]]; then
         wait_to_start deployment "rhdh-postgresql-cluster-pgbouncer" 300 300
     fi
 }
 
 setup_rhdh_db() {
-    log_info "Setting up RHDH database"
+    log_info "Setting up RHDH database (vendor: ${RHDH_DB_VENDOR})"
     setup_rhdh_namespace
     setup_operator_group
-    envsubst <template/backstage/rhdh-db/crunchy-postgres-op.yaml | $clin apply -f -
-    wait_to_start deployment pgo 300 300
+    if [ "$RHDH_DB_VENDOR" == "cloudnative-pg" ]; then
+        envsubst <template/backstage/rhdh-db/cloudnative-pg-op.yaml | $clin apply -f -
+        wait_to_start deployment cnpg-controller-manager 300 300
+    else
+        envsubst <template/backstage/rhdh-db/crunchy-postgres-op.yaml | $clin apply -f -
+        wait_to_start deployment pgo 300 300
+    fi
     export RHDH_DB_MAX_CONNECTIONS PGBOUNCER_MAX_CLIENT_CONNECTIONS PGBOUNCER_DEFAULT_POOL_SIZE PGBOUNCER_MAX_DB_CONNECTIONS PGBOUNCER_MAX_USER_CONNECTIONS
 
     # PgBouncer is optional: disabled when ENABLE_PGBOUNCER is false or PGBOUNCER_REPLICAS is 0
@@ -497,7 +536,11 @@ setup_rhdh_db() {
 
     export POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DATABASE_NAME POSTGRES_HOST POSTGRES_PORT
 
-    if [[ "${ENABLE_PGBOUNCER}" == "true" && "${PGBOUNCER_REPLICAS}" -gt 0 ]]; then
+    if [ "$RHDH_DB_VENDOR" == "cloudnative-pg" ]; then
+        # CloudNativePG has one app role. Crunchy uses "rhdh" when PgBouncer is enabled.
+        POSTGRES_USER="rhdh-postgresql-cluster"
+        POSTGRES_HOST="rhdh-postgresql-cluster-rw"
+    elif [[ "${ENABLE_PGBOUNCER}" == "true" && "${PGBOUNCER_REPLICAS}" -gt 0 ]]; then
         POSTGRES_HOST="rhdh-postgresql-cluster-pgbouncer"
         POSTGRES_USER=rhdh
     else
@@ -507,56 +550,108 @@ setup_rhdh_db() {
     POSTGRES_DATABASE_NAME="${POSTGRES_USER}"
     POSTGRES_PORT=5432
 
-    # Create ConfigMap with SQL to grant permissions to rhdh user on public schema
-    # Required for PostgreSQL 15+ where public schema CREATE is not granted by default
-    #$clin create configmap rhdh-db-init-sql --from-literal=init.sql="ALTER SCHEMA public OWNER TO ${POSTGRES_USER}; GRANT ALL ON SCHEMA public TO ${POSTGRES_USER};" --dry-run=client -o yaml | $clin apply -f -
+    if [ "$RHDH_DB_VENDOR" == "cloudnative-pg" ]; then
+        envsubst <template/backstage/rhdh-db/cloudnative-pg-cluster.yaml >|"$TMP_DIR/postgres-cluster.yaml"
 
-    envsubst <template/backstage/rhdh-db/postgres-cluster.yaml >|"$TMP_DIR/postgres-cluster.yaml"
+        if [ -n "${RHDH_DB_RESOURCES_CPU_LIMITS}" ]; then yq -i '.spec.resources.limits.cpu = "'"${RHDH_DB_RESOURCES_CPU_LIMITS}"'"' "$TMP_DIR/postgres-cluster.yaml"; fi
+        if [ -n "${RHDH_DB_RESOURCES_MEMORY_LIMITS}" ]; then yq -i '.spec.resources.limits.memory = "'"${RHDH_DB_RESOURCES_MEMORY_LIMITS}"'"' "$TMP_DIR/postgres-cluster.yaml"; fi
+        if [ -n "${RHDH_DB_RESOURCES_CPU_REQUESTS}" ]; then yq -i '.spec.resources.requests.cpu = "'"${RHDH_DB_RESOURCES_CPU_REQUESTS}"'"' "$TMP_DIR/postgres-cluster.yaml"; fi
+        if [ -n "${RHDH_DB_RESOURCES_MEMORY_REQUESTS}" ]; then yq -i '.spec.resources.requests.memory = "'"${RHDH_DB_RESOURCES_MEMORY_REQUESTS}"'"' "$TMP_DIR/postgres-cluster.yaml"; fi
+        if [ -n "${RHDH_DB_RESOURCES_EPHEMERAL_STORAGE_LIMITS}" ]; then yq -i '.spec.resources.limits.ephemeral-storage = "'"${RHDH_DB_RESOURCES_EPHEMERAL_STORAGE_LIMITS}"'"' "$TMP_DIR/postgres-cluster.yaml"; fi
+        if [ -n "${RHDH_DB_RESOURCES_EPHEMERAL_STORAGE_REQUESTS}" ]; then yq -i '.spec.resources.requests.ephemeral-storage = "'"${RHDH_DB_RESOURCES_EPHEMERAL_STORAGE_REQUESTS}"'"' "$TMP_DIR/postgres-cluster.yaml"; fi
 
-    # Build the patch for PostgresCluster CR to persist config across restarts
-    if ${PSQL_LOG}; then
-        log_info "Setting up PostgreSQL logging via PostgresCluster CR"
-        yq -i '.spec.patroni.dynamicConfiguration.postgresql.parameters |= . + {"log_min_duration_statement": "'"${LOG_MIN_DURATION_STATEMENT}"'"}' "$TMP_DIR/postgres-cluster.yaml"
-        yq -i '.spec.patroni.dynamicConfiguration.postgresql.parameters |= . + {"log_min_duration_sample": "'"${LOG_MIN_DURATION_SAMPLE}"'"}' "$TMP_DIR/postgres-cluster.yaml"
-        yq -i '.spec.patroni.dynamicConfiguration.postgresql.parameters |= . + {"log_statement_sample_rate": "'"${LOG_STATEMENT_SAMPLE_RATE}"'"}' "$TMP_DIR/postgres-cluster.yaml"
-    fi
-    if ${PSQL_EXPORT}; then
-        log_info "Setting up PostgreSQL tracking via PostgresCluster CR"
-        yq -i '.spec.patroni.dynamicConfiguration.postgresql.parameters |= . + {"track_io_timing": "on"}' "$TMP_DIR/postgres-cluster.yaml"
-        yq -i '.spec.patroni.dynamicConfiguration.postgresql.parameters |= . + {"track_wal_io_timing": "on"}' "$TMP_DIR/postgres-cluster.yaml"
-        yq -i '.spec.patroni.dynamicConfiguration.postgresql.parameters |= . + {"track_functions": "all"}' "$TMP_DIR/postgres-cluster.yaml"
-        yq -i '.spec.patroni.dynamicConfiguration.postgresql.parameters |= . + {"stats_fetch_consistency": "cache"}' "$TMP_DIR/postgres-cluster.yaml"
-        yq -i '.spec.patroni.dynamicConfiguration.postgresql.parameters |= . + {"shared_preload_libraries": "pgaudit,auto_explain,pg_stat_statements"}' "$TMP_DIR/postgres-cluster.yaml"
-    fi
-
-    if [[ "${ENABLE_PGBOUNCER}" == "true" && "${PGBOUNCER_REPLICAS}" -gt 0 ]]; then
-        yq -i '.spec.users |= . + [{"name": "'"$POSTGRES_USER"'", "databases": ["'"$POSTGRES_DATABASE_NAME"'"], "options": "NOSUPERUSER CREATEDB"}]' "$TMP_DIR/postgres-cluster.yaml"
-        yq -i '.spec.users |= . + [{"name": "sonataflow", "databases": [], "options": "NOSUPERUSER CREATEDB"}]' "$TMP_DIR/postgres-cluster.yaml"
+        if ${PSQL_LOG}; then
+            log_info "Setting up PostgreSQL logging via CloudNativePG Cluster"
+            yq -i '.spec.postgresql.parameters |= . + {"log_min_duration_statement": "'"${LOG_MIN_DURATION_STATEMENT}"'"}' "$TMP_DIR/postgres-cluster.yaml"
+            yq -i '.spec.postgresql.parameters |= . + {"log_min_duration_sample": "'"${LOG_MIN_DURATION_SAMPLE}"'"}' "$TMP_DIR/postgres-cluster.yaml"
+            yq -i '.spec.postgresql.parameters |= . + {"log_statement_sample_rate": "'"${LOG_STATEMENT_SAMPLE_RATE}"'"}' "$TMP_DIR/postgres-cluster.yaml"
+        fi
+        if ${PSQL_EXPORT}; then
+            log_info "Setting up PostgreSQL tracking via CloudNativePG Cluster"
+            yq -i '.spec.postgresql.parameters |= . + {"track_io_timing": "on"}' "$TMP_DIR/postgres-cluster.yaml"
+            yq -i '.spec.postgresql.parameters |= . + {"track_wal_io_timing": "on"}' "$TMP_DIR/postgres-cluster.yaml"
+            yq -i '.spec.postgresql.parameters |= . + {"track_functions": "all"}' "$TMP_DIR/postgres-cluster.yaml"
+            yq -i '.spec.postgresql.parameters |= . + {"stats_fetch_consistency": "cache"}' "$TMP_DIR/postgres-cluster.yaml"
+            yq -i '.spec.postgresql.parameters |= . + {"shared_preload_libraries": "pgaudit,auto_explain,pg_stat_statements"}' "$TMP_DIR/postgres-cluster.yaml"
+        fi
     else
-        yq -i '.spec.users |= . + [{"name": "'"$POSTGRES_USER"'", "databases": ["'"$POSTGRES_DATABASE_NAME"'"], "options": "SUPERUSER"}]' "$TMP_DIR/postgres-cluster.yaml"
+        # Create ConfigMap with SQL to grant permissions to rhdh user on public schema
+        # Required for PostgreSQL 15+ where public schema CREATE is not granted by default
+        #$clin create configmap rhdh-db-init-sql --from-literal=init.sql="ALTER SCHEMA public OWNER TO ${POSTGRES_USER}; GRANT ALL ON SCHEMA public TO ${POSTGRES_USER};" --dry-run=client -o yaml | $clin apply -f -
+
+        envsubst <template/backstage/rhdh-db/postgres-cluster.yaml >|"$TMP_DIR/postgres-cluster.yaml"
+
+        # Build the patch for PostgresCluster CR to persist config across restarts
+        if ${PSQL_LOG}; then
+            log_info "Setting up PostgreSQL logging via PostgresCluster CR"
+            yq -i '.spec.patroni.dynamicConfiguration.postgresql.parameters |= . + {"log_min_duration_statement": "'"${LOG_MIN_DURATION_STATEMENT}"'"}' "$TMP_DIR/postgres-cluster.yaml"
+            yq -i '.spec.patroni.dynamicConfiguration.postgresql.parameters |= . + {"log_min_duration_sample": "'"${LOG_MIN_DURATION_SAMPLE}"'"}' "$TMP_DIR/postgres-cluster.yaml"
+            yq -i '.spec.patroni.dynamicConfiguration.postgresql.parameters |= . + {"log_statement_sample_rate": "'"${LOG_STATEMENT_SAMPLE_RATE}"'"}' "$TMP_DIR/postgres-cluster.yaml"
+        fi
+        if ${PSQL_EXPORT}; then
+            log_info "Setting up PostgreSQL tracking via PostgresCluster CR"
+            yq -i '.spec.patroni.dynamicConfiguration.postgresql.parameters |= . + {"track_io_timing": "on"}' "$TMP_DIR/postgres-cluster.yaml"
+            yq -i '.spec.patroni.dynamicConfiguration.postgresql.parameters |= . + {"track_wal_io_timing": "on"}' "$TMP_DIR/postgres-cluster.yaml"
+            yq -i '.spec.patroni.dynamicConfiguration.postgresql.parameters |= . + {"track_functions": "all"}' "$TMP_DIR/postgres-cluster.yaml"
+            yq -i '.spec.patroni.dynamicConfiguration.postgresql.parameters |= . + {"stats_fetch_consistency": "cache"}' "$TMP_DIR/postgres-cluster.yaml"
+            yq -i '.spec.patroni.dynamicConfiguration.postgresql.parameters |= . + {"shared_preload_libraries": "pgaudit,auto_explain,pg_stat_statements"}' "$TMP_DIR/postgres-cluster.yaml"
+        fi
+
+        if [ -n "${RHDH_DB_RESOURCES_EPHEMERAL_STORAGE_LIMITS}" ]; then yq -i '.spec.instances[0].resources.limits.ephemeral-storage = "'"${RHDH_DB_RESOURCES_EPHEMERAL_STORAGE_LIMITS}"'"' "$TMP_DIR/postgres-cluster.yaml"; fi
+        if [ -n "${RHDH_DB_RESOURCES_EPHEMERAL_STORAGE_REQUESTS}" ]; then yq -i '.spec.instances[0].resources.requests.ephemeral-storage = "'"${RHDH_DB_RESOURCES_EPHEMERAL_STORAGE_REQUESTS}"'"' "$TMP_DIR/postgres-cluster.yaml"; fi
+
+        if [[ "${ENABLE_PGBOUNCER}" == "true" && "${PGBOUNCER_REPLICAS}" -gt 0 ]]; then
+            yq -i '.spec.users |= . + [{"name": "'"$POSTGRES_USER"'", "databases": ["'"$POSTGRES_DATABASE_NAME"'"], "options": "NOSUPERUSER CREATEDB"}]' "$TMP_DIR/postgres-cluster.yaml"
+            yq -i '.spec.users |= . + [{"name": "sonataflow", "databases": [], "options": "NOSUPERUSER CREATEDB"}]' "$TMP_DIR/postgres-cluster.yaml"
+        else
+            yq -i 'del(.spec.proxy)' "$TMP_DIR/postgres-cluster.yaml"
+            yq -i '.spec.users |= . + [{"name": "'"$POSTGRES_USER"'", "databases": ["'"$POSTGRES_DATABASE_NAME"'"], "options": "SUPERUSER"}]' "$TMP_DIR/postgres-cluster.yaml"
+        fi
     fi
 
     $clin apply -f "$TMP_DIR/postgres-cluster.yaml"
     wait_for_rhdh_db_to_start
 
-    POSTGRES_PASSWORD=$($clin get secret "rhdh-postgresql-cluster-pguser-$POSTGRES_USER" -o jsonpath='{.data.password}' | base64 -d)
+    if [ "$RHDH_DB_VENDOR" == "cloudnative-pg" ]; then
+        POSTGRES_PASSWORD=$($clin get secret "rhdh-postgresql-cluster-app" -o jsonpath='{.data.password}' | base64 -d)
+    else
+        POSTGRES_PASSWORD=$($clin get secret "rhdh-postgresql-cluster-pguser-$POSTGRES_USER" -o jsonpath='{.data.password}' | base64 -d)
+    fi
 
     $clin create secret generic rhdh-db-credentials --from-literal=POSTGRES_USER="$POSTGRES_USER" --from-literal=POSTGRES_PASSWORD="$POSTGRES_PASSWORD" --from-literal=POSTGRES_DATABASE_NAME="$POSTGRES_DATABASE_NAME" --from-literal=POSTGRES_HOST="$POSTGRES_HOST" --from-literal=POSTGRES_PORT="$POSTGRES_PORT" --dry-run=client -o yaml | $clin apply -f -
 
-    if ${ENABLE_ORCHESTRATOR}; then
+    # The sonataflow role exists only on Crunchy when PgBouncer is enabled.
+    if ${ENABLE_ORCHESTRATOR} && [[ "${ENABLE_PGBOUNCER}" == "true" && "${PGBOUNCER_REPLICAS}" -gt 0 ]]; then
         POSTGRES_SONATAFLOW_PASSWORD=$($clin get secret "rhdh-postgresql-cluster-pguser-sonataflow" -o jsonpath='{.data.password}' | base64 -d)
         $clin create secret generic rhdh-db-sonataflow-credentials --from-literal=POSTGRES_USER="sonataflow" --from-literal=POSTGRES_PASSWORD="$POSTGRES_SONATAFLOW_PASSWORD" --from-literal=POSTGRES_DATABASE_NAME="sonataflow" --from-literal=POSTGRES_HOST="$POSTGRES_HOST" --from-literal=POSTGRES_PORT="$POSTGRES_PORT" --dry-run=client -o yaml | $clin apply -f -
     fi
 }
 
-delete_rhdh_db() {
-    log_info "Deleting RHDH database"
-    $clin delete -f template/backstage/rhdh-db/postgres-cluster.yaml --ignore-not-found=true --wait
-    $clin delete -f template/backstage/rhdh-db/crunchy-postgres-op.yaml --ignore-not-found=true --wait
-    $clin delete secret rhdh-db-credentials --ignore-not-found=true --wait
-    $clin delete configmap rhdh-db-init-sql --ignore-not-found=true --wait
-    $clin delete statefulset rhdh-postgresql-cluster-primary --ignore-not-found=true --wait
+delete_rhdh_db_objects() {
+    # Remove both vendors. Test runs switch RHDH_DB_VENDOR in the same namespace,
+    # and the previous operator would otherwise keep its cluster.
+    log_info "Deleting RHDH database resources for crunchy-postgres and cloudnative-pg"
+    if $cli get crd postgresclusters.postgres-operator.crunchydata.com >/dev/null 2>&1; then
+        $clin delete postgrescluster.postgres-operator.crunchydata.com rhdh-postgresql-cluster --ignore-not-found=true --wait
+    fi
+    if $cli get crd clusters.postgresql.cnpg.io >/dev/null 2>&1; then
+        $clin delete cluster.postgresql.cnpg.io rhdh-postgresql-cluster --ignore-not-found=true --wait
+    fi
     $clin delete deployment rhdh-postgresql-cluster-pgbouncer --ignore-not-found=true --wait
+    $clin delete statefulset -l postgres-operator.crunchydata.com/cluster=rhdh-postgresql-cluster --ignore-not-found=true --wait
+    $clin delete subscription.operators.coreos.com crunchy-postgres-operator --ignore-not-found=true --wait
+    $clin delete subscription.operators.coreos.com cloudnative-pg --ignore-not-found=true --wait
+    $clin delete csv -l "operators.coreos.com/crunchy-postgres-operator.${RHDH_NAMESPACE}" --ignore-not-found=true --wait
+    $clin delete csv -l "operators.coreos.com/cloudnative-pg.${RHDH_NAMESPACE}" --ignore-not-found=true --wait
+    $clin delete deployment pgo --ignore-not-found=true --wait
+    $clin delete deployment cnpg-controller-manager --ignore-not-found=true --wait
+}
+
+delete_rhdh_db() {
+    delete_rhdh_db_objects
+    $clin delete secret rhdh-db-credentials --ignore-not-found=true --wait
+    $clin delete secret rhdh-db-sonataflow-credentials --ignore-not-found=true --wait
+    $clin delete configmap rhdh-db-init-sql --ignore-not-found=true --wait
 }
 
 plugins=("backstage_plugin_permission" "backstage_plugin_auth" "backstage_plugin_catalog" "backstage_plugin_scaffolder" "backstage_plugin_search" "backstage_plugin_app")
@@ -573,15 +668,24 @@ psql_debug_cleanup() {
 psql_debug() {
     if ${PSQL_EXPORT}; then
         log_info "Debugging PostgreSQL"
-        wait_to_exist "$RHDH_NAMESPACE" "statefulset" "rhdh-postgresql-cluster-primary" 300
-        psql_db_ss=$($clin get statefulset -o name | grep rhdh-postgresql-cluster-primary | sed 's/statefulset.apps\///')
-        psql_db_pod="${psql_db_ss}-0"
+        if [ "$RHDH_DB_VENDOR" == "cloudnative-pg" ]; then
+            wait_for_cnpg_primary
+            psql_db_pod=$($clin get pod -l cnpg.io/instanceRole=primary -o jsonpath='{.items[0].metadata.name}')
+        else
+            wait_to_exist "$RHDH_NAMESPACE" "statefulset" "rhdh-postgresql-cluster-primary" 300
+            psql_db_ss=$($clin get statefulset -o name | grep rhdh-postgresql-cluster-primary | sed 's/statefulset.apps\///')
+            psql_db_pod="${psql_db_ss}-0"
+        fi
         log_info "Setting up PostgreSQL metrics exporter"
         $clin exec "${psql_db_pod}" -- sh -c 'psql -c "CREATE EXTENSION pg_stat_statements;"'
 
         helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
         export POSTGRES_HOST POSTGRES_PORT POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DATABASE_NAME POSTGRES_EXPORTER_UID
-        POSTGRES_HOST=rhdh-postgresql-cluster-primary
+        if [ "$RHDH_DB_VENDOR" == "cloudnative-pg" ]; then
+            POSTGRES_HOST=rhdh-postgresql-cluster-rw
+        else
+            POSTGRES_HOST=rhdh-postgresql-cluster-primary
+        fi
         POSTGRES_PORT=$($clin get secret "rhdh-db-credentials" -o jsonpath='{.data.POSTGRES_PORT}' | base64 -d)
         POSTGRES_USER=$($clin get secret "rhdh-db-credentials" -o jsonpath='{.data.POSTGRES_USER}' | base64 -d)
         POSTGRES_PASSWORD=$($clin get secret "rhdh-db-credentials" -o jsonpath='{.data.POSTGRES_PASSWORD}' | base64 -d)
@@ -1225,6 +1329,7 @@ setup_monitoring() {
 
 delete_rhdh_with_olm() {
     $clin delete backstage developer-hub --ignore-not-found=true --wait
+    delete_rhdh_db_objects
     $cli delete namespace "$RHDH_NAMESPACE" --ignore-not-found=true --wait
 
     $cli -n "$RHDH_OPERATOR_NAMESPACE" delete subscriptions.operators.coreos.com rhdh --ignore-not-found=true --wait
@@ -1244,8 +1349,7 @@ delete() {
         $clin delete pvc "data-${RHDH_HELM_RELEASE_NAME}-postgresql-0" --ignore-not-found=true
         # Clean up RBAC policy PVC if it exists
         delete_rbac_policy_pvc
-        envsubst <template/backstage/rhdh-db/postgres-cluster.yaml | $clin delete -f - --ignore-not-found=true --wait
-        envsubst <template/backstage/rhdh-db/crunchy-postgres-op.yaml | $clin delete -f - --ignore-not-found=true --wait
+        delete_rhdh_db_objects
         $cli delete ns "${RHDH_NAMESPACE}" --ignore-not-found=true --wait
     elif [ "$INSTALL_METHOD" == "olm" ]; then
         delete_rhdh_with_olm

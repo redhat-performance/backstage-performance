@@ -1,0 +1,12 @@
+FROM --platform=$BUILDPLATFORM golang:1.22-alpine AS builder
+ARG TARGETARCH
+RUN apk add --no-cache git
+WORKDIR /app
+RUN git clone https://github.com/ContainerSolutions/locust_exporter.git .
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o locust_exporter main.go
+
+FROM scratch
+COPY --from=builder /app/locust_exporter /bin/locust_exporter
+EXPOSE 9646
+USER 1000
+ENTRYPOINT ["/bin/locust_exporter"]

@@ -108,14 +108,17 @@ Used when `RHDH_INSTALL_METHOD=olm`.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `RHDH_DB_REPLICAS` | `1` | PostgreSQL primary instance replicas. The commented example in `test.env` is `0`. |
-| `ENABLE_PGBOUNCER` | `false` | Deploy PgBouncer in front of the RHDH database. Both this and `PGBOUNCER_REPLICAS > 0` are required. The commented example in `test.env` is `true`. |
-| `PGBOUNCER_REPLICAS` | `0` | PgBouncer replicas. `0` connects RHDH to the primary instance directly. The commented example in `test.env` is `2`. |
-| `RHDH_DB_STORAGE` | `1Gi` | Persistent volume size for the RHDH PostgreSQL data volume. Keycloak's database uses the same size unless `KEYCLOAK_DB_STORAGE` is set. |
-| `RHDH_DB_RESOURCES_CPU_REQUESTS` | *(empty)* | CPU request written into the PostgresCluster manifest. Empty renders a blank value. |
-| `RHDH_DB_RESOURCES_CPU_LIMITS` | *(empty)* | CPU limit written into the PostgresCluster manifest. |
-| `RHDH_DB_RESOURCES_MEMORY_REQUESTS` | *(empty)* | Memory request written into the PostgresCluster manifest. |
-| `RHDH_DB_RESOURCES_MEMORY_LIMITS` | *(empty)* | Memory limit written into the PostgresCluster manifest. |
+| `RHDH_DB_VENDOR` | `crunchy-postgres` | PostgreSQL operator for the RHDH database. `crunchy-postgres` installs Crunchy Postgres operator `postgresoperator.v5.8.9` and a PostgresCluster. The operand image is `registry.connect.redhat.com/crunchydata/crunchy-postgres@sha256:68cec14ba9e7ab7f5ecff2bba21f35b0ce7cf0f83aea8b1162bfcaeea98a340e` (PostgreSQL 18). RHDH connects as `rhdh` to `rhdh-postgresql-cluster-pgbouncer` when PgBouncer is enabled, and as `rhdh-postgresql-cluster` to `rhdh-postgresql-cluster-primary` otherwise. `cloudnative-pg` installs CloudNativePG operator `cloudnative-pg.v1.30.2` and a Cluster. The operand image is `ghcr.io/cloudnative-pg/postgresql@sha256:aa612272d7842711011a266d763111ff0ada3a61b7c040d1e6905654fdd5b0f5` (tag `18.7-system-trixie`). RHDH connects as `rhdh-postgresql-cluster` to `rhdh-postgresql-cluster-rw`. PgBouncer is not installed for CloudNativePG. |
+| `RHDH_DB_REPLICAS` | `1` | Number of PostgreSQL pods. On Crunchy this is the primary instance set size. On CloudNativePG this is `spec.instances` (one primary, the rest standbys). The commented example in `test.env` is `0`. |
+| `ENABLE_PGBOUNCER` | `false` | Deploy PgBouncer in front of the RHDH database when `RHDH_DB_VENDOR=crunchy-postgres`. Both this and `PGBOUNCER_REPLICAS > 0` are required. For `cloudnative-pg` the install forces this to `false`. The commented example in `test.env` is `true`. |
+| `PGBOUNCER_REPLICAS` | `0` | PgBouncer replicas for `crunchy-postgres`. `0` removes `spec.proxy` from the PostgresCluster and connects RHDH to the primary service. Ignored for `cloudnative-pg`. The commented example in `test.env` is `2`. |
+| `RHDH_DB_STORAGE` | `1Gi` | Persistent volume size for the RHDH PostgreSQL data volume. CloudNativePG also creates a WAL volume of this same size. Crunchy keeps WAL in the data volume. Keycloak's database uses the same size unless `KEYCLOAK_DB_STORAGE` is set. |
+| `RHDH_DB_RESOURCES_CPU_REQUESTS` | *(empty)* | CPU request for the RHDH PostgreSQL instance. With `crunchy-postgres`, an empty value is written into the PostgresCluster manifest. With `cloudnative-pg`, an empty value leaves the operator default. |
+| `RHDH_DB_RESOURCES_CPU_LIMITS` | *(empty)* | CPU limit for the RHDH PostgreSQL instance. With `crunchy-postgres`, an empty value is written into the PostgresCluster manifest. With `cloudnative-pg`, an empty value leaves the operator default. |
+| `RHDH_DB_RESOURCES_MEMORY_REQUESTS` | *(empty)* | Memory request for the RHDH PostgreSQL instance. With `crunchy-postgres`, an empty value is written into the PostgresCluster manifest. With `cloudnative-pg`, an empty value leaves the operator default. |
+| `RHDH_DB_RESOURCES_MEMORY_LIMITS` | *(empty)* | Memory limit for the RHDH PostgreSQL instance. With `crunchy-postgres`, an empty value is written into the PostgresCluster manifest. With `cloudnative-pg`, an empty value leaves the operator default. |
+| `RHDH_DB_RESOURCES_EPHEMERAL_STORAGE_REQUESTS` | *(empty)* | Ephemeral-storage request for the RHDH PostgreSQL instance. Empty leaves the field unset on both operators. |
+| `RHDH_DB_RESOURCES_EPHEMERAL_STORAGE_LIMITS` | *(empty)* | Ephemeral-storage limit for the RHDH PostgreSQL instance. Empty leaves the field unset on both operators. |
 
 ## RBAC, plugins, and artifacts
 

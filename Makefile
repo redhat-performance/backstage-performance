@@ -54,17 +54,23 @@ export RHDH_OLM_WATCH_EXT_CONF ?= true
 
 # RHDH horizontal scaling
 export RHDH_DEPLOYMENT_REPLICAS ?= 1
+# PostgreSQL operator for the RHDH database: crunchy-postgres or cloudnative-pg
+export RHDH_DB_VENDOR ?= crunchy-postgres
 export RHDH_DB_REPLICAS ?= 1
 export RHDH_DB_STORAGE ?= 1Gi
 export RHDH_RESOURCES_CPU_REQUESTS ?=
 export RHDH_RESOURCES_CPU_LIMITS ?=
 export RHDH_RESOURCES_MEMORY_REQUESTS ?=
 export RHDH_RESOURCES_MEMORY_LIMITS ?=
+export RHDH_RESOURCES_EPHEMERAL_STORAGE_REQUESTS ?=
+export RHDH_RESOURCES_EPHEMERAL_STORAGE_LIMITS ?=
 export RHDH_NODEJS_MAX_HEAP_SIZE ?=
 export RHDH_DB_RESOURCES_CPU_REQUESTS ?=
 export RHDH_DB_RESOURCES_CPU_LIMITS ?=
 export RHDH_DB_RESOURCES_MEMORY_REQUESTS ?=
 export RHDH_DB_RESOURCES_MEMORY_LIMITS ?=
+export RHDH_DB_RESOURCES_EPHEMERAL_STORAGE_REQUESTS ?=
+export RHDH_DB_RESOURCES_EPHEMERAL_STORAGE_LIMITS ?=
 export RHDH_KEYCLOAK_REPLICAS ?= 1
 export LOCUST_EXTRA_CMD ?=
 export LOCUST_EXTRA_CMD := $(subst ",,$(subst ',,$(LOCUST_EXTRA_CMD)))
@@ -333,12 +339,19 @@ endif
 get-rhdh-db-logs:
 	@echo "Collecting RHDH DB logs:"
 	mkdir -p $(TMP_DIR)/rhdh-db-logs
-	statefulsets=$$(oc -n $(RHDH_NAMESPACE) get statefulset -o name) || exit 1; \
-	statefulsets=$$(echo -e "$${statefulsets}\n" | grep rhdh-postgresql-cluster-primary | sed 's/statefulset.apps\///') || exit 1; \
-	[ -n "$${statefulsets}" ] || { echo "No matching StatefulSet found" >&2; exit 1; }; \
-	for ss in $${statefulsets}; do \
-		oc -n $(RHDH_NAMESPACE) exec $${ss}-0 -- sh -c 'cat /pgdata/pg18/log/postgresql*.log' > $(TMP_DIR)/rhdh-db-logs/postgresql-$${ss}.log || exit 1; \
-	done
+	if [ "$(RHDH_DB_VENDOR)" = "cloudnative-pg" ]; then \
+		oc -n $(RHDH_NAMESPACE) logs --tail=-1 -l cnpg.io/cluster=rhdh-postgresql-cluster --prefix > $(TMP_DIR)/rhdh-db-logs/postgresql.log; \
+	elif [ "$(RHDH_DB_VENDOR)" = "crunchy-postgres" ]; then \
+		statefulsets=$$(oc -n $(RHDH_NAMESPACE) get statefulset -o name) || exit 1; \
+		statefulsets=$$(echo -e "$${statefulsets}\n" | grep rhdh-postgresql-cluster-primary | sed 's/statefulset.apps\///') || exit 1; \
+		[ -n "$${statefulsets}" ] || { echo "No matching StatefulSet found" >&2; exit 1; }; \
+		for ss in $${statefulsets}; do \
+			oc -n $(RHDH_NAMESPACE) exec $${ss}-0 -- sh -c 'cat /pgdata/pg18/log/postgresql*.log' > $(TMP_DIR)/rhdh-db-logs/postgresql-$${ss}.log || exit 1; \
+		done; \
+	else \
+		echo "Invalid RHDH_DB_VENDOR: $(RHDH_DB_VENDOR). Allowed values are crunchy-postgres or cloudnative-pg" >&2; \
+		exit 1; \
+	fi
 
 ## Run the scalability test
 ## Run `make test-scalability SCENARIO=...` to run a specific scenario
@@ -421,17 +434,40 @@ backup-locust-images:
 ## Make the locust images in quay.io up to date with docker.io
 ## Requires write permissions to quay.io/backstage-performance organization or individual repos
 .PHONY: update-locust-images
-update-locust-images: backup-locust-images build-locust-image push-locust-image
-	skopeo copy --all --src-no-creds docker://docker.io/containersol/locust_exporter:latest docker://quay.io/backstage-performance/locust_exporter:latest-2.x
+update-locust-images: backup-locust-images build-locust-image build-locust-exporter-image push-locust-image push-locust-exporter-image
 	skopeo copy --all --src-no-creds docker://docker.io/lotest/locust-k8s-operator:latest docker://quay.io/backstage-performance/locust-k8s-operator:latest-2.x
 
+LOCUST_IMAGE := quay.io/backstage-performance/locust:latest-2.x
+LOCUST_MANIFEST := localhost/backstage-performance/locust:latest-2.x
 .PHONY: build-locust-image
 build-locust-image:
-	podman build -t quay.io/backstage-performance/locust:latest-2.x -f ./ci-scripts/ui/locust.Containerfile ./ci-scripts/ui
+	podman manifest rm $(LOCUST_MANIFEST) 2>/dev/null || true
+	podman untag $(LOCUST_MANIFEST) 2>/dev/null || true
+	podman build --platform linux/amd64,linux/arm64 \
+	  --manifest $(LOCUST_MANIFEST) \
+	  -f ./ci-scripts/ui/locust.Containerfile ./ci-scripts/ui
 
 .PHONY: push-locust-image
 push-locust-image:
-	podman push quay.io/backstage-performance/locust:latest-2.x
+	podman manifest push --all \
+	  $(LOCUST_MANIFEST) \
+	  docker://$(LOCUST_IMAGE)
+
+LOCUST_EXPORTER_IMAGE := quay.io/backstage-performance/locust_exporter:latest-2.x
+LOCUST_EXPORTER_MANIFEST := localhost/backstage-performance/locust_exporter:latest-2.x
+.PHONY: build-locust-exporter-image
+build-locust-exporter-image:
+	podman manifest rm $(LOCUST_EXPORTER_MANIFEST) 2>/dev/null || true
+	podman untag $(LOCUST_EXPORTER_MANIFEST) 2>/dev/null || true
+	podman build --platform linux/amd64,linux/arm64 \
+	  --manifest $(LOCUST_EXPORTER_MANIFEST) \
+	  -f ./ci-scripts/locust-exporter/Containerfile $(TMP_DIR)/locust-exporter.git
+
+.PHONY: push-locust-exporter-image
+push-locust-exporter-image:
+	podman manifest push --all \
+	  $(LOCUST_EXPORTER_MANIFEST) \
+	  docker://$(LOCUST_EXPORTER_IMAGE)
 
 ## Undeploy RHDH
 .PHONY: undeploy-rhdh

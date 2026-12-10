@@ -23,7 +23,7 @@
   output: json
 {%- endmacro %}
 
-{{ collect_index_usage('${RHDH_NAMESPACE}', 'rhdh-postgresql-cluster-primary-.*') }}
+{{ collect_index_usage('${RHDH_NAMESPACE}', '${RHDH_DB_POD_REGEX}') }}
 
 
 {% macro pg_query_sum(alias, query) -%}

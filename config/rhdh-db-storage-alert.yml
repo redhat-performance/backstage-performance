@@ -1,0 +1,19 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: rhdh-db-storage-out-of-capacity
+  namespace: rhdh-performance   # your app namespace
+  labels:
+    openshift.io/prometheus-rule-evaluation-config: standard
+spec:
+  groups:
+    - name: rhdh
+      rules:
+        - alert: RHDHDBStorageOutOfCapacity
+          expr: (kubelet_volume_stats_used_bytes{namespace="rhdh-performance",persistentvolumeclaim=~"rhdh-postgresql-cluster-primary-.*"}*100 / kubelet_volume_stats_capacity_bytes{namespace="rhdh-performance",persistentvolumeclaim=~"rhdh-postgresql-cluster-primary-.*"}) > 95
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "RHDH DB has run out of storage (>95%)"
+            description: "RHDH DB has run out of storage (>95%)"

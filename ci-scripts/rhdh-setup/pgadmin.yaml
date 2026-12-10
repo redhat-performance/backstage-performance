@@ -40,7 +40,7 @@ data:
               "Host": "${RHDH_DB_HOST}",
               "Port": 5432,
               "MaintenanceDB": "postgres",
-              "Username": "sonataflow",
+              "Username": "${RHDH_DB_SONATAFLOW_USERNAME}",
               "UseSSHTunnel": 0,
               "TunnelPort": "22",
               "TunnelAuthentication": 0,
@@ -69,7 +69,7 @@ spec:
         runAsNonRoot: true
       containers:
         - name: pgadmin
-          image: bnoleau/pgadmin-rootless:8.12
+          image: dpage/pgadmin4:9.19
           securityContext:
             allowPrivilegeEscalation: false
           ports:
@@ -83,6 +83,8 @@ spec:
               value: "0.0.0.0"
             - name: PGADMIN_LISTEN_PORT
               value: "5050"
+            - name: PGADMIN_DISABLE_POSTFIX
+              value: "true"
           volumeMounts:
             - name: pgadmin-data
               mountPath: "/var/lib/pgadmin"
