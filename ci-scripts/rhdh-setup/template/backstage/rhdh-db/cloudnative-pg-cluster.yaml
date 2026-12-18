@@ -1,0 +1,67 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: rhdh-postgresql-cluster
+spec:
+  logLevel: info
+  startDelay: 3600
+  stopDelay: 1800
+  smartShutdownTimeout: 180
+  probes:
+    liveness:
+      isolationCheck:
+        connectionTimeout: 1000
+        enabled: true
+        requestTimeout: 1000
+  
+  enableSuperuserAccess: false
+  monitoring:
+    disableDefaultQueries: false
+    enablePodMonitor: false
+    tls:
+      enabled: false
+  affinity:
+    podAntiAffinityType: preferred
+  minSyncReplicas: 0
+  replicationSlots:
+    highAvailability:
+      enabled: true
+      slotPrefix: _cnpg_
+    synchronizeReplicas:
+      enabled: true
+    updateInterval: 30
+  enablePDB: true
+  primaryUpdateMethod: restart
+  bootstrap:
+    initdb:
+      database: rhdh-postgresql-cluster
+      owner: rhdh-postgresql-cluster
+  # Single app role. RHDH and the orchestrator connect as this role and create
+  # plugin and sonataflow databases, so the role is superuser with createdb.
+  managed:
+    roles:
+      - name: rhdh-postgresql-cluster
+        ensure: present
+        login: true
+        inherit: true
+        superuser: true
+        createdb: true
+        connectionLimit: -1
+  failoverDelay: 0
+  postgresql:
+    parameters:
+      max_connections: "${RHDH_DB_MAX_CONNECTIONS}"
+    syncReplicaElectionConstraint:
+      enabled: false
+    pg_hba:
+      - "host all all 0.0.0.0/0 md5"
+      - "host all all ::0/0 md5"
+  # Second PVC of size RHDH_DB_STORAGE. Crunchy stores WAL in the data volume.
+  walStorage:
+    resizeInUseVolumes: true
+    size: ${RHDH_DB_STORAGE}
+  storage:
+    resizeInUseVolumes: true
+    size: ${RHDH_DB_STORAGE}
+  primaryUpdateStrategy: unsupervised
+  instances: ${RHDH_DB_REPLICAS}

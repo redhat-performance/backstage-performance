@@ -1,5 +1,5 @@
 # Stage 1: Build the database
-FROM --platform=linux/amd64 docker.io/osixia/openldap:1.5.0 as builder
+FROM docker.io/osixia/openldap:1.5.0 as builder
 
 COPY slapd.conf /etc/ldap/slapd.conf
 COPY seed.ldif /tmp/seed.ldif
@@ -21,7 +21,7 @@ RUN slaptest -f /etc/ldap/slapd.conf -F /etc/ldap/slapd.d && \
     chmod -R g=u /etc/ldap/slapd.d
 
 # Stage 2: Final Image
-FROM --platform=linux/amd64 docker.io/osixia/openldap:1.5.0
+FROM docker.io/osixia/openldap:1.5.0
 
 # Copy the pre-populated database files AND cn=config directory
 COPY --from=builder /var/lib/ldap /var/lib/ldap

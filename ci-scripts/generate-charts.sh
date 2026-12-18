@@ -139,7 +139,7 @@ X_AXIS_SCALE_LABEL="${X_AXIS_SCALE_LABEL:-"ActiveUsers:linear:Active Users"}"
 # Metrics
 IFS=":" read -ra tokens <<<"${X_AXIS_SCALE_LABEL}"
 xa="${tokens[0]}"                                         # x_axis
-[[ "${#tokens[@]}" -lt 2 ]] && sc="" || sc="${tokens[1]}" # scale
+[[ "${#tokens[@]}" -lt 2 ]] && sc="linear" || sc="${tokens[1]}" # scale
 [[ "${#tokens[@]}" -lt 2 ]] && xn="" || xn="${tokens[2]}" # x_label
 #shellcheck disable=SC2086
 python3 "$SCRIPT_DIR/scalability/rhdh-perf-chart.py" --current "$ARTIFACT_DIR/summary.csv" --current-version "$rhdh_version" --metrics $metrics --metrics-metadata "$SCRIPT_DIR/scalability/rhdh-perf-chart_metric-metadata.yaml" --x-axis "$xa" --x-scale "$sc" --x-label "$xn" --y-scale "$sc" --scenario "$xn" --output-dir "$OUTPUT_DIR"

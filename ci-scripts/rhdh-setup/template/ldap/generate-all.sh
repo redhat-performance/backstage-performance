@@ -6,6 +6,7 @@ if [ "$#" -ne 2 ]; then
     echo "Usage: (DRY_RUN=true) ./generate-all.sh '<rbac_policies>' '<users:groups>'"
     echo ""
     echo "   DRY_RUN=true - do not build and push the image (default: false)"
+    echo "   PLATFORMS - comma-separated platforms to build into one manifest (default: linux/amd64,linux/arm64)"
     echo "   rbac_policies - space-separated list of RBAC policies to generate."
     echo "   users:groups - space-separated list of users:groups to generate"
     echo ""
@@ -24,6 +25,10 @@ read -ra users_groups <<<"$2"
 # Dry run mode (do not build and push the image)
 DRY_RUN=${DRY_RUN:-false}
 
+# Platforms published under the same image tag. The MDB is produced by
+# slapadd inside each platform build, so every platform is a full build.
+PLATFORMS=${PLATFORMS:-linux/amd64,linux/arm64}
+
 for p in "${rbac_policies[@]}"; do
     for u_g in "${users_groups[@]}"; do
         IFS=":" read -ra tokens <<<"${u_g}"
@@ -36,9 +41,16 @@ for p in "${rbac_policies[@]}"; do
 
         if [ "$DRY_RUN" == "false" ]; then
             image="quay.io/backstage-performance/rhdh-ldap:${index}"
-            podman rmi -f "$image"
-            podman build --no-cache -t "$image" .
-            podman push "$image"
+            platform_args=()
+            IFS=',' read -ra platform_list <<<"$PLATFORMS"
+            for platform in "${platform_list[@]}"; do
+                platform_args+=(--platform "$platform")
+            done
+
+            podman manifest rm "$image" 2>/dev/null || true
+            podman rmi -f "$image" 2>/dev/null || true
+            podman build --no-cache "${platform_args[@]}" --manifest "$image" .
+            podman manifest push --all "$image" "docker://${image}"
 
             rm -vf $out
         else

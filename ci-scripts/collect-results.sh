@@ -29,6 +29,23 @@ PSQL_EXPORT="${PSQL_EXPORT:-false}"
 ENABLE_ORCHESTRATOR="${ENABLE_ORCHESTRATOR:-false}"
 UPLOAD_TO_OPENSEARCH="${UPLOAD_TO_OPENSEARCH:-false}"
 PERFORM_REGRESSION="${PERFORM_REGRESSION:-false}"
+SKIP_MUST_GATHER="${SKIP_MUST_GATHER:-false}"
+RHDH_DB_VENDOR="${RHDH_DB_VENDOR:-crunchy-postgres}"
+case "$RHDH_DB_VENDOR" in
+crunchy-postgres)
+    export RHDH_DB_PVC_REGEX='rhdh-postgresql-cluster-primary-.*-pgdata'
+    export RHDH_DB_POD_REGEX='rhdh-postgresql-cluster-primary-.*'
+    ;;
+cloudnative-pg)
+    # Data PVCs are <cluster>-<serial>. The end anchor skips the separate WAL volume.
+    export RHDH_DB_PVC_REGEX='rhdh-postgresql-cluster-[0-9]+$'
+    export RHDH_DB_POD_REGEX='rhdh-postgresql-cluster-[0-9]+'
+    ;;
+*)
+    echo "Invalid RHDH_DB_VENDOR: ${RHDH_DB_VENDOR}. Allowed values are crunchy-postgres or cloudnative-pg" >&2
+    exit 1
+    ;;
+esac
 
 RHDH_BASE_VERSION=${RHDH_BASE_VERSION:-2.1}
 
@@ -72,30 +89,31 @@ else
 fi
 
 pods=""
-for label in app.kubernetes.io/name=developer-hub app.kubernetes.io/name=postgresql; do
+for label in app.kubernetes.io/name=developer-hub app.kubernetes.io/name=postgresql postgres-operator.crunchydata.com/cluster=rhdh-postgresql-cluster; do
     for pod in $($clin get pods -l "$label" -o jsonpath='{.items[*].metadata.name}'); do
         pods="$pods $pod"
     done
 done
 gather_pod_logs "${ARTIFACT_DIR}/rhdh-logs" "$pods" "$RHDH_NAMESPACE"
 
-must_gather_dir="${ARTIFACT_DIR}/must-gather"
-mkdir -p "$must_gather_dir"
-must_gather_namespaces="${RHDH_NAMESPACE},${LOCUST_NAMESPACE}"
-if [ "$ENABLE_ORCHESTRATOR" == "true" ]; then
-    must_gather_namespaces="${must_gather_namespaces},openshift-serverless,openshift-serverless-logic"
+if [ "$SKIP_MUST_GATHER" != "true" ]; then
+    must_gather_dir="${ARTIFACT_DIR}/must-gather"
+    mkdir -p "$must_gather_dir"
+    must_gather_namespaces="${RHDH_NAMESPACE},${LOCUST_NAMESPACE}"
+    if [ "$ENABLE_ORCHESTRATOR" == "true" ]; then
+        must_gather_namespaces="${must_gather_namespaces},openshift-serverless,openshift-serverless-logic"
+    fi
+    must_gather_args=(--namespaces "${must_gather_namespaces}" --with-secrets)
+    if [ "${ENABLE_PROFILING:-false}" == "true" ]; then
+        must_gather_args+=(--with-heap-dumps)
+    fi
+    echo "$(date -u -Ins) Collecting RHDH must-gather for namespaces ${must_gather_namespaces}"
+    $cli adm must-gather \
+        --image="quay.io/rhdh/rhdh-must-gather-rhel10:${RHDH_BASE_VERSION}" \
+        --dest-dir="$must_gather_dir" \
+        -- /usr/bin/gather "${must_gather_args[@]}" ||
+        echo "WARNING: RHDH must-gather failed"
 fi
-must_gather_args=(--namespaces "${must_gather_namespaces}" --with-secrets)
-if [ "${ENABLE_PROFILING:-false}" == "true" ]; then
-    must_gather_args+=(--with-heap-dumps)
-fi
-echo "$(date -u -Ins) Collecting RHDH must-gather for namespaces ${must_gather_namespaces}"
-$cli adm must-gather \
-    --image="quay.io/rhdh/rhdh-must-gather-rhel10:${RHDH_BASE_VERSION}" \
-    --dest-dir="$must_gather_dir" \
-    -- /usr/bin/gather "${must_gather_args[@]}" ||
-    echo "WARNING: RHDH must-gather failed"
-
 if [ "$ENABLE_ORCHESTRATOR" == "true" ]; then
     pods=$($clin get pods -l app.kubernetes.io/component=serverless-workflow -o jsonpath='{.items[*].metadata.name}')
     gather_pod_logs "${ARTIFACT_DIR}/workflow-logs" "$pods" "$RHDH_NAMESPACE"

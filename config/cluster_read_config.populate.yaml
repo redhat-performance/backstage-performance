@@ -11,4 +11,4 @@
   monitoring_step: 15
 {%- endmacro %}
 
-{{ pv_stats('rhdh-postgresql.pgdata', 'rhdh-postgresql-cluster-primary-.*-pgdata') }}
+{{ pv_stats('rhdh-postgresql.pgdata', '${RHDH_DB_PVC_REGEX}') }}
