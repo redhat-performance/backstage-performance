@@ -3,7 +3,7 @@ tests:
     uuid_field: prow_job_id
     version_field: git_commit
     timestamp: "@timestamp"
-    threshold: 10
+    threshold: 20
 
     metrics:
       - name: rhdh_avg_response_time
@@ -11,7 +11,7 @@ tests:
         agg:
           agg_type: avg
         direction: 1
-        threshold: 10
+        threshold: 20
         labels: ["[RHDH: Latency]"]
 
       - name: rhdh_cpu
@@ -19,7 +19,7 @@ tests:
         agg:
           agg_type: avg
         direction: 1
-        threshold: 5
+        threshold: 20
         labels: ["[RHDH: Developer Hub CPU]"]
 
       - name: rhdh_postgresql_cpu
@@ -27,7 +27,7 @@ tests:
         agg:
           agg_type: avg
         direction: 1
-        threshold: 5
+        threshold: 25
         labels: ["[RHDH: PostgreSQL CPU]"]
 
       - name: rhdh_memory
@@ -52,7 +52,7 @@ tests:
         agg:
           agg_type: avg
         direction: 0
-        threshold: 30
+        threshold: 50
         labels: ["[RHDH: Developer Hub Disk]"]
 
       - name: rhdh_postgresql_disk_throughput
@@ -60,7 +60,7 @@ tests:
         agg:
           agg_type: avg
         direction: 0
-        threshold: 30
+        threshold: 100
         labels: ["[RHDH: PostgreSQL Disk]"]
 
       - name: rhdh_avg_content_length

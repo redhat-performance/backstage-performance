@@ -1,0 +1,36 @@
+tests:
+  - name: "{{ opensearch_index | replace('performance.', '') }}"
+    uuid_field: prow_job_id
+    version_field: git_commit
+    timestamp: "@timestamp"
+    threshold: 50
+
+    metadata:
+      scenario_name: ui-baseline
+
+    # Changepoint / bad-run detection only — keep coarse and bidirectional.
+    # Per-page UI metrics stay in ui-baseline-regression.yaml for CMR/hunter.
+    metrics:
+      - name: ui_aggregated_response_time
+        metric_of_interest: results.aggregated.avg_response_time.mean
+        agg:
+          agg_type: avg
+        direction: 0
+        threshold: 50
+        labels: ["[UI: Aggregate page latency]"]
+
+      - name: ui_duration
+        metric_of_interest: results.duration.avg_response_time.mean
+        agg:
+          agg_type: avg
+        direction: 0
+        threshold: 50
+        labels: ["[UI: Cold journey duration]"]
+
+      - name: ui_rhdh_memory
+        metric_of_interest: measurements.rhdh_developer_hub.memory.mean
+        agg:
+          agg_type: avg
+        direction: 0
+        threshold: 50
+        labels: ["[UI: Developer Hub memory]"]

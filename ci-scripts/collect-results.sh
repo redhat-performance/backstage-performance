@@ -29,6 +29,8 @@ PSQL_EXPORT="${PSQL_EXPORT:-false}"
 ENABLE_ORCHESTRATOR="${ENABLE_ORCHESTRATOR:-false}"
 UPLOAD_TO_OPENSEARCH="${UPLOAD_TO_OPENSEARCH:-false}"
 PERFORM_REGRESSION="${PERFORM_REGRESSION:-false}"
+MIN_CMR_COUNT="${MIN_CMR_COUNT:-6}"
+MIN_HUNTER_COUNT="${MIN_HUNTER_COUNT:-10}"
 
 RHDH_BASE_VERSION=${RHDH_BASE_VERSION:-2.1}
 
@@ -310,7 +312,7 @@ if [ "$UPLOAD_TO_OPENSEARCH" == "true" ]; then
         python3 ./ci-scripts/opensearch/upload_benchmark.py "$ARTIFACT_DIR"
     fi
 
-    if [ "$PERFORM_REGRESSION" == "true" ] && [ "${SCENARIO:-}" == "mvp" ]; then
+    if [ "$PERFORM_REGRESSION" == "true" ] && [ -f "config/orion/${SCENARIO:-}-regression.yaml" ]; then
         if opensearch_config_present; then
             OPENSEARCH_DOMAIN=$(echo "$OPENSEARCH_URL" | awk '{sub(/^https?:\/\//, ""); print}')
             OPENSEARCH_PASSWORD_ENCODED=$(python3 -c "import os, urllib.parse; print(urllib.parse.quote(os.environ['OPENSEARCH_PASSWORD'], safe=''))")
@@ -319,37 +321,39 @@ if [ "$UPLOAD_TO_OPENSEARCH" == "true" ]; then
             export ES_BENCHMARK_INDEX="${OPENSEARCH_INDEX}"
             echo "$(date -u -Ins) Running Orion regression analysis"
             mkdir -p "${ARTIFACT_DIR}/regression"
-            MIN_CMR_COUNT=6
-            MIN_HUNTER_COUNT=10
+            regression_config="${ARTIFACT_DIR}/regression/${SCENARIO}-regression.yaml"
+            cp "config/orion/${SCENARIO}-regression.yaml" "$regression_config"
 
             COUNT=$(curl -s -X GET \
                 "${ES_SERVER}/${ES_BENCHMARK_INDEX}/_count" \
                 -H "Content-Type: application/json" | jq '.count')
 
-            cp config/orion/mvp-regression.yaml "${ARTIFACT_DIR}/regression/mvp-regression.yaml"
-            cp config/orion/mvp-anomaly-catch.yaml "${ARTIFACT_DIR}/regression/mvp-anomaly-catch.yaml"
+            if [ -f "config/orion/${SCENARIO}-anomaly-catch.yaml" ]; then
+                anomaly_config="${ARTIFACT_DIR}/regression/${SCENARIO}-anomaly-catch.yaml"
+                cp "config/orion/${SCENARIO}-anomaly-catch.yaml" "$anomaly_config"
 
-            orion --config "${ARTIFACT_DIR}/regression/mvp-anomaly-catch.yaml" \
-                --anomaly-detection \
-                --lookback-size $MIN_HUNTER_COUNT \
-                --display git_commit,build_id,rhdh_release_tag \
-                -o json --save-output-path "${ARTIFACT_DIR}/regression/anomaly-results.json" || true
+                orion --config "$anomaly_config" \
+                    --anomaly-detection \
+                    --lookback-size "$MIN_HUNTER_COUNT" \
+                    --display git_commit,build_id,rhdh_release_tag \
+                    -o json --save-output-path "${ARTIFACT_DIR}/regression/anomaly-results.json" || true
 
-            anomaly_json=$(find "${ARTIFACT_DIR}/regression" -maxdepth 1 -type f -name 'anomaly-results*.json' -print -quit)
-            if [ -n "${anomaly_json}" ]; then
-                changepoint_ids=$(jq -c '[.[] | select(.is_changepoint == true) | .prow_job_id]' "$anomaly_json")
-                if [ -n "$changepoint_ids" ] && [ "$changepoint_ids" != "[]" ]; then
-                    echo "$(date -u -Ins) Excluding changepoint prow_job_ids from regression: $changepoint_ids"
-                    yq -i ".tests[0].metadata.not.prow_job_id = ${changepoint_ids}" "${ARTIFACT_DIR}/regression/mvp-regression.yaml"
+                anomaly_json=$(find "${ARTIFACT_DIR}/regression" -maxdepth 1 -type f -name 'anomaly-results*.json' -print -quit)
+                if [ -n "${anomaly_json}" ]; then
+                    changepoint_ids=$(jq -c '[.[] | select(.is_changepoint == true) | .prow_job_id]' "$anomaly_json")
+                    if [ -n "$changepoint_ids" ] && [ "$changepoint_ids" != "[]" ]; then
+                        echo "$(date -u -Ins) Excluding changepoint prow_job_ids from regression: $changepoint_ids"
+                        yq -i ".tests[0].metadata.not.prow_job_id = ${changepoint_ids}" "$regression_config"
+                    fi
                 fi
             fi
 
             if [[ $COUNT -ge $MIN_CMR_COUNT ]]; then
                 echo "$(date -u -Ins) Regressing recent run"
                 code=0
-                orion --config "${ARTIFACT_DIR}/regression/mvp-regression.yaml" \
+                orion --config "$regression_config" \
                     --cmr \
-                    --lookback-size $MIN_CMR_COUNT \
+                    --lookback-size "$MIN_CMR_COUNT" \
                     --display git_commit,build_id,rhdh_release_tag \
                     -o json --save-output-path "${ARTIFACT_DIR}/regression/recent-summary.json" \
                     --viz || code=$?
@@ -358,9 +362,9 @@ if [ "$UPLOAD_TO_OPENSEARCH" == "true" ]; then
 
                 if [[ $COUNT -ge $MIN_HUNTER_COUNT ]]; then
                     echo "$(date -u -Ins) Regressing history data"
-                    orion --config "${ARTIFACT_DIR}/regression/mvp-regression.yaml" \
+                    orion --config "$regression_config" \
                         --hunter-analyze \
-                        --lookback-size $MIN_HUNTER_COUNT \
+                        --lookback-size "$MIN_HUNTER_COUNT" \
                         --display git_commit,build_id,rhdh_release_tag \
                         -o json --save-output-path "${ARTIFACT_DIR}/regression/regression-summary.json" \
                         --viz || true

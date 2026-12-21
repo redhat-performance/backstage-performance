@@ -189,8 +189,10 @@ Unly available for `RHDH_INSTALL_METHOD=helm`.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `UPLOAD_TO_OPENSEARCH` | `false` | Upload `benchmark.json` to OpenSearch after the run. Also requires `OPENSEARCH_URL`, `OPENSEARCH_USER`, and `OPENSEARCH_PASSWORD` (those are not given defaults in `test.env`). |
-| `PERFORM_REGRESSION` | `false` | After a successful upload, run Orion regression and anomaly checks. This runs only when `SCENARIO=mvp`. |
+| `PERFORM_REGRESSION` | `false` | After a successful upload, run Orion regression and anomaly checks when `config/orion/${SCENARIO}-regression.yaml` exists. |
 | `OPENSEARCH_INDEX` | `rhdh-performance.default` | OpenSearch index used for the upload and for regression queries. |
+| `MIN_CMR_COUNT` | `6` | Minimum indexed runs required before Orion CMR (recent-run) analysis. Also used as `--lookback-size` for CMR. |
+| `MIN_HUNTER_COUNT` | `10` | Minimum indexed runs required before Orion hunter (history) analysis. Also used as `--lookback-size` for hunter and anomaly detection. |
 | `OPENSEARCH_URL` | *(empty)* | OpenSearch endpoint. Required, together with `OPENSEARCH_USER` and `OPENSEARCH_PASSWORD`, when `UPLOAD_TO_OPENSEARCH=true`. |
 | `OPENSEARCH_USER` | *(empty)* | OpenSearch user for the upload. |
 | `OPENSEARCH_PASSWORD` | *(empty)* | OpenSearch password for the upload. |
