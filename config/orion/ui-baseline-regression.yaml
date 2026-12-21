@@ -1,0 +1,114 @@
+tests:
+  - name: "{{ opensearch_index | replace('performance.', '') }}"
+    uuid_field: prow_job_id
+    version_field: git_commit
+    timestamp: "@timestamp"
+    threshold: 15
+
+    metadata:
+      scenario_name: ui-baseline
+
+    metrics:
+      - name: ui_aggregated_response_time
+        metric_of_interest: results.aggregated.avg_response_time.mean
+        agg:
+          agg_type: avg
+        direction: 1
+        threshold: 12
+        labels: ["[UI: Aggregate page latency]"]
+
+      - name: ui_login_page_loaded
+        metric_of_interest: results.login_page_loaded.avg_response_time.mean
+        agg:
+          agg_type: avg
+        direction: 1
+        threshold: 8
+        labels: ["[UI: Login page]"]
+
+      - name: ui_home_page_loaded
+        metric_of_interest: results.home_page_loaded.avg_response_time.mean
+        agg:
+          agg_type: avg
+        direction: 1
+        threshold: 15
+        labels: ["[UI: Home cold]"]
+
+      - name: ui_catalog_page_loaded
+        metric_of_interest: results.catalog_page_loaded.avg_response_time.mean
+        agg:
+          agg_type: avg
+        direction: 1
+        threshold: 15
+        labels: ["[UI: Catalog cold]"]
+
+      - name: ui_component_page_loaded
+        metric_of_interest: results.component_page_loaded.avg_response_time.mean
+        agg:
+          agg_type: avg
+        direction: 1
+        threshold: 20
+        labels: ["[UI: Component cold]"]
+
+      - name: ui_catalog_tab_n_loaded
+        metric_of_interest: results.catalog_tab_n_loaded.avg_response_time.mean
+        agg:
+          agg_type: avg
+        direction: 1
+        threshold: 15
+        labels: ["[UI: Catalog tab N cold]"]
+
+      - name: ui_page_n_loaded
+        metric_of_interest: results.page_n_loaded.avg_response_time.mean
+        agg:
+          agg_type: avg
+        direction: 1
+        threshold: 20
+        labels: ["[UI: Page N cold]"]
+
+      - name: ui_duration
+        metric_of_interest: results.duration.avg_response_time.mean
+        agg:
+          agg_type: avg
+        direction: 1
+        threshold: 20
+        labels: ["[UI: Cold journey duration]"]
+
+      - name: ui_home_page_loaded_warm
+        metric_of_interest: results.home_page_loaded_warm.avg_response_time.mean
+        agg:
+          agg_type: avg
+        direction: 1
+        threshold: 18
+        labels: ["[UI: Home warm]"]
+
+      - name: ui_catalog_page_loaded_warm
+        metric_of_interest: results.catalog_page_loaded_warm.avg_response_time.mean
+        agg:
+          agg_type: avg
+        direction: 1
+        threshold: 18
+        labels: ["[UI: Catalog warm]"]
+
+      - name: ui_component_page_loaded_warm
+        metric_of_interest: results.component_page_loaded_warm.avg_response_time.mean
+        agg:
+          agg_type: avg
+        direction: 1
+        threshold: 20
+        labels: ["[UI: Component warm]"]
+
+      - name: ui_catalog_tab_n_loaded_warm
+        metric_of_interest: results.catalog_tab_n_loaded_warm.avg_response_time.mean
+        agg:
+          agg_type: avg
+        direction: 1
+        threshold: 15
+        labels: ["[UI: Catalog tab N warm]"]
+
+      - name: ui_page_n_loaded_warm
+        metric_of_interest: results.page_n_loaded_warm.avg_response_time.mean
+        agg:
+          agg_type: avg
+        direction: 1
+        threshold: 20
+        labels: ["[UI: Page N warm]"]
