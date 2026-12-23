@@ -1,0 +1,53 @@
+# Allows Caddy -> OLM oauth2-proxy (labels from rhdh-oauth2.deployment.yaml).
+# Also allows the OpenShift router so the HTTP/1 route (rhdh:4180) works with HTTP/2.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: caddy-fronting-proxy-allow-to-oauth2
+  labels:
+    app: caddy-fronting-proxy
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: oauth2
+      app.kubernetes.io/instance: rhdh
+      app.kubernetes.io/name: developer-hub
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: caddy-fronting-proxy
+      ports:
+        - port: 4180
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/ingress: ""
+      ports:
+        - port: 4180
+          protocol: TCP
+---
+# Allows Caddy -> OLM hub pods (rhdh.redhat.com/app: backstage-<cr_name>).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: caddy-fronting-proxy-allow-to-backstage
+  labels:
+    app: caddy-fronting-proxy
+spec:
+  podSelector:
+    matchLabels:
+      rhdh.redhat.com/app: ${CADDY_OLM_APP_LABEL}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: caddy-fronting-proxy
+      ports:
+        - port: ${CADDY_OLM_BACKEND_PORT}
+          protocol: TCP

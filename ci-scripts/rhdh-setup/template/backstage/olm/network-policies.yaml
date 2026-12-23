@@ -13,10 +13,40 @@ spec:
   policyTypes:
     - Egress
   egress:
+    # OVN-Kubernetes DNAT cluster DNS to dns pods on 5353, not 53.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+        - port: 5353
+          protocol: UDP
+        - port: 5353
+          protocol: TCP
     - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+        - port: 5353
+          protocol: UDP
+        - port: 5353
+          protocol: TCP
+        - port: 443
+          protocol: TCP
+        - port: 80
+          protocol: TCP
         - port: 389
           protocol: TCP
         - port: 636
+          protocol: TCP
+        - port: 5432
+          protocol: TCP
+        - port: 8080
           protocol: TCP
 ---
 apiVersion: networking.k8s.io/v1
@@ -34,6 +64,14 @@ spec:
   policyTypes:
     - Ingress
   ingress:
+    # Allow the OpenShift ingress router (HAProxy) to reach the backend route.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/ingress: ""
+      ports:
+        - port: 7007
+          protocol: TCP
     - from:
         - podSelector:
             matchLabels:

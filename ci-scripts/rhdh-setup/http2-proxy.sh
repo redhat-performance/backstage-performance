@@ -1,23 +1,20 @@
 #!/bin/bash
-# HTTP/2 Caddy fronting proxy helpers (Helm install method only).
+# HTTP/2 Caddy fronting proxy helpers (Helm and OLM).
 # Sourced by deploy.sh. Call sites must remain gated on ENABLE_HTTP2_PROXY=true
 # (except setup_http2_proxy via deploy.sh -H / make deploy-http2-proxy).
-#
-# ENABLE_HTTP2_PROXY is not supported with RHDH_INSTALL_METHOD=olm.
 #
 # clin/TMP_DIR/AUTH_PROVIDER/INSTALL_METHOD/RHDH_* are provided by deploy.sh.
 # shellcheck disable=SC2154
 
-http2_require_helm() {
-    if [ "${INSTALL_METHOD}" != "helm" ]; then
-        log_error "ENABLE_HTTP2_PROXY is only supported with Helm (INSTALL_METHOD=helm)."
-        log_error "Current INSTALL_METHOD=${INSTALL_METHOD}. Disable ENABLE_HTTP2_PROXY or switch to Helm."
+http2_require_install_method() {
+    if [ "${INSTALL_METHOD}" != "helm" ] && [ "${INSTALL_METHOD}" != "olm" ]; then
+        log_error "ENABLE_HTTP2_PROXY requires INSTALL_METHOD=helm or olm (got ${INSTALL_METHOD})."
         exit 1
     fi
 }
 
 ensure_caddy_hostname() {
-    http2_require_helm
+    http2_require_install_method
     if [ -z "${OPENSHIFT_APP_DOMAIN:-}" ]; then
         local appurl
         appurl=$(oc whoami --show-console)
@@ -25,23 +22,64 @@ ensure_caddy_hostname() {
     fi
     export CADDY_ROUTE_HOSTNAME=${CADDY_ROUTE_HOSTNAME:-"rhdh-h2-${RHDH_NAMESPACE}.${OPENSHIFT_APP_DOMAIN}"}
     export CADDY_URL="https://${CADDY_ROUTE_HOSTNAME}"
-    if [ "${AUTH_PROVIDER}" == "keycloak" ]; then
-        export CADDY_BACKEND_PORT=4180
+    export CADDY_OLM_CR_NAME=developer-hub
+    export CADDY_OLM_APP_LABEL="backstage-${CADDY_OLM_CR_NAME}"
+    export CADDY_OLM_BACKEND_PORT=7007
+    if [ "${INSTALL_METHOD}" == "olm" ]; then
+        if [ "${AUTH_PROVIDER}" == "keycloak" ]; then
+            # Caddy fronts the standalone oauth2 Deployment (labels from rhdh-oauth2.deployment.yaml).
+            export CADDY_BACKEND_PORT=4180
+            export CADDY_BACKEND_HOST="http://rhdh.${RHDH_NAMESPACE}.svc.cluster.local:${CADDY_BACKEND_PORT}"
+            export CADDY_NP_COMPONENT=oauth2
+            export CADDY_NP_INSTANCE=rhdh
+            export CADDY_NP_NAME=developer-hub
+        else
+            # Caddy fronts the operator-managed hub Service (port 80 -> pod 7007).
+            export CADDY_BACKEND_PORT=80
+            export CADDY_BACKEND_HOST="http://${CADDY_OLM_APP_LABEL}.${RHDH_NAMESPACE}.svc.cluster.local:${CADDY_BACKEND_PORT}"
+            export CADDY_NP_COMPONENT=backstage
+            export CADDY_NP_INSTANCE="${CADDY_OLM_CR_NAME}"
+            export CADDY_NP_NAME=backstage
+        fi
     else
-        export CADDY_BACKEND_PORT=7007
+        if [ "${AUTH_PROVIDER}" == "keycloak" ]; then
+            export CADDY_BACKEND_PORT=4180
+        else
+            export CADDY_BACKEND_PORT=7007
+        fi
+        export CADDY_BACKEND_HOST="http://${RHDH_HELM_RELEASE_NAME}-developer-hub.${RHDH_NAMESPACE}.svc.cluster.local:${CADDY_BACKEND_PORT}"
+        export CADDY_NP_COMPONENT=backstage
+        export CADDY_NP_INSTANCE="${RHDH_HELM_RELEASE_NAME}"
+        export CADDY_NP_NAME=developer-hub
     fi
-    export CADDY_BACKEND_HOST="http://${RHDH_HELM_RELEASE_NAME}-developer-hub.${RHDH_NAMESPACE}.svc.cluster.local:${CADDY_BACKEND_PORT}"
-    export CADDY_NP_COMPONENT=backstage
-    export CADDY_NP_INSTANCE="${RHDH_HELM_RELEASE_NAME}"
-    export CADDY_NP_NAME=developer-hub
     export CADDY_NP_PORT="${CADDY_BACKEND_PORT}"
+}
+
+http2_backend_deployment() {
+    if [ "${INSTALL_METHOD}" == "olm" ]; then
+        echo "backstage-developer-hub"
+    else
+        echo "${RHDH_HELM_RELEASE_NAME}-developer-hub"
+    fi
+}
+
+http2_oauth2_deployment() {
+    if [ "${INSTALL_METHOD}" == "olm" ]; then
+        echo "rhdh"
+    else
+        echo "${RHDH_HELM_RELEASE_NAME}-developer-hub"
+    fi
 }
 
 # Override Keycloak OAuth2 redirect URI to the Caddy public URL.
 http2_set_oauth2_redirect_uri() {
     ensure_caddy_hostname
-    export OAUTH2_REDIRECT_URI="${CADDY_URL}/oauth2/callback"
-    log_info "Keycloak oauth2 redirect URI (HTTP/2/Caddy): ${OAUTH2_REDIRECT_URI}"
+    if [ "${INSTALL_METHOD}" == "olm" ]; then
+        export OAUTH2_REDIRECT_URI="https://rhdh-${RHDH_NAMESPACE}.${OPENSHIFT_APP_DOMAIN}/oauth2/callback"
+    else
+        export OAUTH2_REDIRECT_URI="https://${RHDH_HELM_RELEASE_NAME}-developer-hub-${RHDH_NAMESPACE}.${OPENSHIFT_APP_DOMAIN}/oauth2/callback"
+    fi
+    log_info "Keycloak oauth2 redirect URI (HTTP/1): ${OAUTH2_REDIRECT_URI}"
 }
 
 # Bake Caddy URL into rendered Helm chart values (baseUrl/cors + oauth2 redirect).
@@ -98,8 +136,17 @@ EOF
         --cert="${CADDY_TLS_CERT}" --key="${CADDY_TLS_KEY}" \
         --dry-run=client -o yaml | $clin apply -f -
     # shellcheck disable=SC2016
-    envsubst '${CADDY_ROUTE_HOSTNAME} ${CADDY_BACKEND_HOST} ${CADDY_NP_COMPONENT} ${CADDY_NP_INSTANCE} ${CADDY_NP_NAME} ${CADDY_NP_PORT}' \
+    envsubst '${CADDY_ROUTE_HOSTNAME} ${CADDY_BACKEND_HOST}' \
         <template/backstage/caddy-proxy.yaml | $clin apply -f -
+    if [ "${INSTALL_METHOD}" == "olm" ]; then
+        # shellcheck disable=SC2016
+        envsubst '${CADDY_OLM_APP_LABEL} ${CADDY_OLM_BACKEND_PORT}' \
+            <template/backstage/olm/caddy-network-policy.yaml | $clin apply -f -
+    else
+        # shellcheck disable=SC2016
+        envsubst '${CADDY_NP_COMPONENT} ${CADDY_NP_INSTANCE} ${CADDY_NP_NAME} ${CADDY_NP_PORT}' \
+            <template/backstage/helm/caddy-network-policy.yaml | $clin apply -f -
+    fi
 
     wait_to_start deployment caddy-fronting-proxy 120 120
     echo -n "${CADDY_URL}" >"${TMP_DIR}/backstage.url"
@@ -122,7 +169,13 @@ EOF
         fi
         current_uris=$(curl -s -k "${kc_host}/admin/realms/backstage/clients/${client_id}" \
             -H "Authorization: Bearer ${admin_token}" | jq -c '.redirectUris')
-        new_uris=$(echo "${current_uris}" | jq --arg uri "${CADDY_URL}/oauth2/callback" '. + [$uri] | unique')
+        local http1_uri
+        if [ "${INSTALL_METHOD}" == "olm" ]; then
+            http1_uri="https://rhdh-${RHDH_NAMESPACE}.${OPENSHIFT_APP_DOMAIN}/oauth2/callback"
+        else
+            http1_uri="https://${RHDH_HELM_RELEASE_NAME}-developer-hub-${RHDH_NAMESPACE}.${OPENSHIFT_APP_DOMAIN}/oauth2/callback"
+        fi
+        new_uris=$(echo "${current_uris}" | jq --arg h2 "${CADDY_URL}/oauth2/callback" --arg h1 "${http1_uri}" '. + [$h2, $h1] | unique')
         http_code=$(curl -s -k -o /dev/null -w "%{http_code}" -X PUT "${kc_host}/admin/realms/backstage/clients/${client_id}" \
             -H "Authorization: Bearer ${admin_token}" -H "Content-Type: application/json" \
             -d "{\"redirectUris\": ${new_uris}}")
@@ -134,12 +187,13 @@ EOF
     fi
 }
 
-# True if a known Helm app-config ConfigMap already references the Caddy host.
+# True if a known app-config ConfigMap already references the Caddy host.
 http2_is_rhdh_wired_to_caddy() {
     ensure_caddy_hostname
     local cm_name
     for cm_name in \
         "app-config-rhdh" \
+        "app-config-rhdh-urls" \
         "${RHDH_HELM_RELEASE_NAME}-developer-hub-app-config"; do
         if ! $clin get configmap "$cm_name" &>/dev/null; then
             continue
@@ -151,11 +205,12 @@ http2_is_rhdh_wired_to_caddy() {
     return 1
 }
 
-# Patch baseUrl/cors in known Helm ConfigMaps to the Caddy URL.
+# Patch baseUrl/cors in known app-config ConfigMaps to the Caddy URL.
 http2_patch_appconfig_cms() {
     local cm_name patched=false
     for cm_name in \
         "app-config-rhdh" \
+        "app-config-rhdh-urls" \
         "${RHDH_HELM_RELEASE_NAME}-developer-hub-app-config"; do
         if ! $clin get configmap "$cm_name" &>/dev/null; then
             continue
@@ -191,27 +246,12 @@ http2_restart_deployment() {
     fi
 }
 
-# Wire oauth2 --redirect-url to Caddy on the Helm developer-hub Deployment.
-http2_patch_oauth2_redirect() {
-    local deploy_name="${RHDH_HELM_RELEASE_NAME}-developer-hub"
-    if ! $clin get deployment "$deploy_name" &>/dev/null; then
-        log_warn "Deployment '$deploy_name' not found; skip oauth2 redirect-url patch"
-        return 1
-    fi
-    log_info "Patching $deploy_name oauth2-proxy --redirect-url -> ${CADDY_URL}/oauth2/callback"
-    $clin get deployment "$deploy_name" -o yaml |
-        sed "s|--redirect-url=https://[^[:space:]]*|--redirect-url=${CADDY_URL}/oauth2/callback|" |
-        $clin replace -f -
-    return 0
-}
-
-# Idempotent path for deploy.sh -H / make deploy-http2-proxy (Helm only):
+# Idempotent path for deploy.sh -H / make deploy-http2-proxy:
 # 1) (re)apply Caddy manifests
 # 2) if RHDH is not already using the Caddy URL, patch app-config (+ oauth2) and restart
 setup_http2_proxy() {
-    http2_require_helm
     ensure_caddy_hostname
-    log_info "HTTP/2 ensure (Helm): Caddy ${CADDY_URL} -> ${CADDY_BACKEND_HOST}"
+    log_info "HTTP/2 ensure (${INSTALL_METHOD}): Caddy ${CADDY_URL} -> ${CADDY_BACKEND_HOST}"
 
     install_caddy_proxy
 
@@ -232,19 +272,16 @@ setup_http2_proxy() {
         log_warn "No app-config ConfigMaps found to patch; is RHDH installed in ${RHDH_NAMESPACE}?"
     fi
 
-    if [ "${AUTH_PROVIDER}" == "keycloak" ]; then
-        if http2_patch_oauth2_redirect; then
-            patched=true
-        fi
-    fi
-
     if ! $patched; then
         log_error "Caddy is up at ${CADDY_URL}, but RHDH could not be wired (no ConfigMaps/Deployments patched)."
-        log_error "Install with ENABLE_HTTP2_PROXY=true and RHDH_INSTALL_METHOD=helm (preferred), or ensure RHDH is deployed first."
+        log_error "Install with ENABLE_HTTP2_PROXY=true, or ensure RHDH is deployed first."
         exit 1
     fi
 
-    http2_restart_deployment "${RHDH_HELM_RELEASE_NAME}-developer-hub" "$wait_timeout"
+    http2_restart_deployment "$(http2_backend_deployment)" "$wait_timeout"
+    if [ "${INSTALL_METHOD}" == "olm" ] && [ "${AUTH_PROVIDER}" == "keycloak" ]; then
+        http2_restart_deployment "$(http2_oauth2_deployment)" "$wait_timeout"
+    fi
 
     if ! http2_is_rhdh_wired_to_caddy; then
         log_error "Post-install patch finished but app-config still does not reference ${CADDY_ROUTE_HOSTNAME}"
