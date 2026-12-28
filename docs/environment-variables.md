@@ -184,6 +184,14 @@ Unly available for `RHDH_INSTALL_METHOD=helm`.
 | `LDAP_SCHEDULE_TIMEOUT_MINUTES` | `50` | LDAP catalog-provider schedule timeout, in minutes. |
 | `RHDH_STARTUP_TIMEOUT_SECONDS` | *(empty)* | Seconds to wait for the RHDH deployment to become ready. Empty uses `600 × replica count`. On OLM a set value is also written to `progressDeadlineSeconds`. |
 
+## HTTP/2 Caddy proxy
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `ENABLE_HTTP2_PROXY` | `false` | Install a Caddy HTTP/2 fronting proxy and point RHDH `app.baseUrl`, `backend.baseUrl`, and `backend.cors.origin` at `https://<caddy_host>`. Works with Helm and OLM. Locust uses the Caddy route when this is `true`. |
+| `CADDY_TLS_CERT` | *(empty)* | TLS cert for the Caddy route. Empty generates a self-signed cert. |
+| `CADDY_TLS_KEY` | *(empty)* | TLS key matching `CADDY_TLS_CERT`. |
+
 ## OpenSearch
 
 | Variable | Default | Description |

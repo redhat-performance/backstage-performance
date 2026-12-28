@@ -377,13 +377,9 @@ check-plugins:
 
 ##	=== CI ===
 
-## Ensure HTTP/2 Caddy fronting proxy (Helm only; ENABLE_HTTP2_PROXY / RHDH_INSTALL_METHOD=helm)
+## Ensure HTTP/2 Caddy fronting proxy (ENABLE_HTTP2_PROXY; Helm or OLM)
 .PHONY: deploy-http2-proxy
 deploy-http2-proxy:
-ifeq ($(RHDH_INSTALL_METHOD),olm)
-	@echo "ERROR: ENABLE_HTTP2_PROXY / deploy-http2-proxy only works with Helm (RHDH_INSTALL_METHOD=helm)"
-	@exit 1
-endif
 	cd ci-scripts/rhdh-setup; ./deploy.sh -H
 
 ## Run the load test in CI end to end
@@ -399,11 +395,7 @@ else ifeq ($(RHDH_INSTALL_METHOD),olm)
 ci-deploy: deploy-rhdh-olm
 endif
 ifeq ($(ENABLE_HTTP2_PROXY),true)
-ifneq ($(RHDH_INSTALL_METHOD),helm)
-	@echo "ERROR: ENABLE_HTTP2_PROXY only works with Helm (RHDH_INSTALL_METHOD=helm); got $(RHDH_INSTALL_METHOD)"
-	@exit 1
-endif
-	@echo "Ensuring HTTP/2 Caddy proxy (Helm; install already baked URLs when possible)"
+	@echo "Ensuring HTTP/2 Caddy proxy (install already baked URLs when possible)"
 	@$(MAKE) deploy-http2-proxy
 endif
 

@@ -108,7 +108,7 @@ export LOG_STATEMENT_SAMPLE_RATE="${LOG_STATEMENT_SAMPLE_RATE:-0.7}"
 
 export LOCUST_NAMESPACE=${LOCUST_NAMESPACE:-locust-operator}
 
-export INSTALL_METHOD=helm
+export INSTALL_METHOD=${RHDH_INSTALL_METHOD:-helm}
 export ENABLE_HTTP2_PROXY=${ENABLE_HTTP2_PROXY:-false}
 export CADDY_TLS_CERT=${CADDY_TLS_CERT:-}
 export CADDY_TLS_KEY=${CADDY_TLS_KEY:-}
@@ -850,7 +850,11 @@ install_rhdh_with_olm() {
     mark_resource_for_rhdh cm app-config-rhdh-db
 
     export RHDH_URL
-    if [ "$AUTH_PROVIDER" == "keycloak" ]; then
+    if [ "${ENABLE_HTTP2_PROXY}" == "true" ]; then
+        ensure_caddy_hostname
+        RHDH_URL="${CADDY_URL}"
+        log_info "OLM app-config URLs (HTTP/2/Caddy): ${RHDH_URL}"
+    elif [ "$AUTH_PROVIDER" == "keycloak" ]; then
         RHDH_URL="https://rhdh-${RHDH_NAMESPACE}.${OPENSHIFT_APP_DOMAIN}"
     else
         RHDH_URL="http://backstage-developer-hub-${RHDH_NAMESPACE}.${OPENSHIFT_APP_DOMAIN}"
@@ -861,10 +865,6 @@ install_rhdh_with_olm() {
     mark_resource_for_rhdh configmap app-config-rhdh-urls
 
     cp template/backstage/olm/dynamic-plugins.configmap.yaml "$TMP_DIR/dynamic-plugins.configmap.yaml"
-    if [ "${AUTH_PROVIDER}" == "keycloak" ]; then
-        # shellcheck disable=SC2016
-        envsubst <template/backstage/olm/oauth2-proxy-auth-plugin-patch.yaml >>"$TMP_DIR/dynamic-plugins.configmap.yaml"
-    fi
     if ${ENABLE_RBAC}; then
         cat template/backstage/olm/rbac-plugin-patch.yaml >>"$TMP_DIR/dynamic-plugins.configmap.yaml"
     fi
@@ -945,25 +945,20 @@ install_rhdh_with_olm() {
     failureThreshold=$(bc -l <<<"scale=0; v = ($API_COUNT + $COMPONENT_COUNT + $BACKSTAGE_USER_COUNT + $GROUP_COUNT) / 2000; if (v < 1) 1 else v")
     yq -i '(.spec.deployment.patch.spec.template.spec.containers[] | select(.name == "backstage-backend") | .readinessProbe) = {"httpGet":{"path":"/healthcheck","port":7007,"scheme":"HTTP"},"initialDelaySeconds":60,"timeoutSeconds":5,"periodSeconds":60,"successThreshold":1,"failureThreshold":'"$failureThreshold"'}' "$backstage_yaml"
     yq -i '(.spec.deployment.patch.spec.template.spec.containers[] | select(.name == "backstage-backend") | .livenessProbe) = {"httpGet":{"path":"/healthcheck","port":7007,"scheme":"HTTP"},"initialDelaySeconds":60,"timeoutSeconds":5,"periodSeconds":60,"successThreshold":1,"failureThreshold":'"$failureThreshold"'}' "$backstage_yaml"
-    yq -i '(.spec.deployment.patch.spec.progressDeadlineSeconds) = '"${RHDH_STARTUP_TIMEOUT_SECONDS}"'' "$backstage_yaml"
+    yq -i '(.spec.deployment.patch.spec.progressDeadlineSeconds) = '"${RHDH_STARTUP_TIMEOUT_SECONDS:-$((600 * RHDH_DEPLOYMENT_REPLICAS))}"'' "$backstage_yaml"
 
     log_info "Installing network policies"
     $clin apply -f template/backstage/olm/network-policies.yaml
     $clin apply -f "$backstage_yaml"
 
     wait_for_rhdh_db_to_start
-    wait_timeout=${RHDH_STARTUP_TIMEOUT_SECONDS:-$((600 * replica_count))}
+    wait_timeout=${RHDH_STARTUP_TIMEOUT_SECONDS:-$((600 * RHDH_DEPLOYMENT_REPLICAS))}
     wait_to_start deployment "backstage-developer-hub" 300 "$wait_timeout"
     return $?
 }
 
 backstage_install() {
     log_info "Installing RHDH with install method: $INSTALL_METHOD"
-    if [ "${ENABLE_HTTP2_PROXY}" == "true" ] && [ "${INSTALL_METHOD}" != "helm" ]; then
-        log_error "ENABLE_HTTP2_PROXY is only supported with Helm (INSTALL_METHOD=helm)."
-        log_error "Current INSTALL_METHOD=${INSTALL_METHOD}. Disable ENABLE_HTTP2_PROXY or use deploy-rhdh-helm."
-        exit 1
-    fi
     cp "template/backstage/app-config.yaml" "$TMP_DIR/app-config.yaml"
     if [ "${AUTH_PROVIDER}" == "keycloak" ]; then
         yq -i '. |= . + load("template/backstage/app-config-oauth2-proxy-patch.yaml")' "$TMP_DIR/app-config.yaml"
@@ -975,7 +970,7 @@ backstage_install() {
         install_orchestrator_infra
     fi
     until envsubst <template/backstage/secret-rhdh-pull-secret.yaml | $clin apply -f -; do $clin delete secret rhdh-pull-secret --ignore-not-found=true; done
-    if ${ENABLE_RBAC}; then yq -i '. |= . + load("template/backstage/'$INSTALL_METHOD'/app-rbac-patch.yaml")' "$TMP_DIR/app-config.yaml"; fi
+    if ${ENABLE_RBAC}; then yq -i '. |= . + load("template/backstage/'"$INSTALL_METHOD"'/app-rbac-patch.yaml")' "$TMP_DIR/app-config.yaml"; fi
     if ${PRE_LOAD_DB}; then
         echo "locations: []" >"$TMP_DIR/locations.yaml"
         create_objs
@@ -1036,7 +1031,7 @@ backstage_install() {
         wait_to_start deployment oauth2-proxy-redis 300 300
     fi
 
-    # Install Caddy before Helm wait so auth/backstage.url use the HTTP/2 host (Helm only).
+    # Install Caddy before RHDH wait so auth/backstage.url use the HTTP/2 host.
     if [ "${ENABLE_HTTP2_PROXY}" == "true" ]; then
         install_caddy_proxy
     fi

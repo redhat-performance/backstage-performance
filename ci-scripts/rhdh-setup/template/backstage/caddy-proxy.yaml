@@ -120,27 +120,3 @@ spec:
     targetPort: caddy-fronting-proxy
   tls:
     termination: passthrough
----
-# Allows Caddy -> Helm developer-hub / oauth2-proxy.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: caddy-fronting-proxy-allow-to-rhdh
-  labels:
-    app: caddy-fronting-proxy
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/component: ${CADDY_NP_COMPONENT}
-      app.kubernetes.io/instance: ${CADDY_NP_INSTANCE}
-      app.kubernetes.io/name: ${CADDY_NP_NAME}
-  policyTypes:
-    - Ingress
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              app: caddy-fronting-proxy
-      ports:
-        - port: ${CADDY_NP_PORT}
-          protocol: TCP
