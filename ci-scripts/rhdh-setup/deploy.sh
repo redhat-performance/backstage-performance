@@ -871,6 +871,22 @@ install_rhdh_with_olm() {
     if ${ENABLE_DEV_SANDBOX_CATALOG_PLUGIN}; then
         cat template/backstage/olm/dev-sandbox/dev-sandbox-catalog-plugin-patch.yaml >>"$TMP_DIR/dynamic-plugins.configmap.yaml"
     fi
+    export PAGE_N
+    if [ "${PAGE_N_COUNT}" -gt 0 ]; then
+        for ((PAGE_N = 1; PAGE_N <= PAGE_N_COUNT; ++PAGE_N)); do
+            log_info "Setting up Page ${PAGE_N}/${PAGE_N_COUNT} dynamic plugin (OLM)"
+            # shellcheck disable=SC2016
+            envsubst '${DYNAMIC_PLUGIN_BS_VERSION} ${PAGE_N}' <template/backstage/olm/page-n-plugin-patch.yaml >>"$TMP_DIR/dynamic-plugins.configmap.yaml"
+        done
+    fi
+    export CATALOG_TAB_N
+    if [ "${CATALOG_TAB_N_COUNT}" -gt 0 ]; then
+        for ((CATALOG_TAB_N = 1; CATALOG_TAB_N <= CATALOG_TAB_N_COUNT; ++CATALOG_TAB_N)); do
+            log_info "Setting up Catalog tab ${CATALOG_TAB_N}/${CATALOG_TAB_N_COUNT} dynamic plugin (OLM)"
+            # shellcheck disable=SC2016
+            envsubst '${DYNAMIC_PLUGIN_BS_VERSION} ${CATALOG_TAB_N}' <template/backstage/olm/catalog-tab-n-plugin-patch.yaml >>"$TMP_DIR/dynamic-plugins.configmap.yaml"
+        done
+    fi
     $clin apply -f "$TMP_DIR/dynamic-plugins.configmap.yaml"
     mark_resource_for_rhdh cm dynamic-plugins-rhdh
     mark_resource_for_rhdh cm app-config-rhdh
